@@ -168,6 +168,8 @@ func (s *Server) routeMachineToken(path string, h handler) {
 	s.registerRoute(path, h, true)
 }
 
+type csrfTokenKey struct{}
+
 func (s *Server) registerRoute(path string, h handler, machineTokenAllowed bool) {
 	s.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		p, secret, err := s.authenticate(r)
@@ -186,6 +188,9 @@ func (s *Server) registerRoute(path string, h handler, machineTokenAllowed bool)
 			}
 		}
 		if err == nil {
+			if secret != "" {
+				r = r.WithContext(context.WithValue(r.Context(), csrfTokenKey{}, csrf(secret)))
+			}
 			err = h(w, r, p)
 		}
 		if err != nil {
@@ -518,14 +523,14 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, p auth.Principal
 	return write(w, 200, raw)
 }
 
-func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) string) error {
+func paginate[T any](r *http.Request, items []T, id func(T) string) ([]T, string, error) {
 	q := r.URL.Query()
 	limit := 100
 	var e error
 	if q.Has("limit") {
 		limit, e = strconv.Atoi(q.Get("limit"))
 		if e != nil || limit < 1 || limit > 500 {
-			return registry.ErrInvalid
+			return nil, "", registry.ErrInvalid
 		}
 	}
 	pos := 0
@@ -534,7 +539,7 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 			pos++
 		}
 		if pos == len(items) {
-			return registry.ErrInvalid
+			return nil, "", registry.ErrInvalid
 		}
 		pos++
 	}
@@ -546,7 +551,15 @@ func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) s
 	if items == nil {
 		items = []T{}
 	}
-	return write(w, 200, map[string]any{"items": items[pos:end], "next_cursor": next})
+	return items[pos:end], next, nil
+}
+
+func list[T any](w http.ResponseWriter, r *http.Request, items []T, id func(T) string) error {
+	page, next, err := paginate(r, items, id)
+	if err != nil {
+		return err
+	}
+	return write(w, 200, map[string]any{"items": page, "next_cursor": next})
 }
 func (s *Server) routes() {
 	s.organizationRoutes()
@@ -634,8 +647,8 @@ func (s *Server) routes() {
 		}
 		v := map[string]any{"control_epoch": c.ControlEpoch, "installation_id": c.InstallationID, "build": buildinfo.Version, "runtime_version": status.Health.Version, "runtime_ready": status.Ready, "maintenance": c.Maintenance, "capabilities": status.Capabilities, "principal": p}
 		v["default_boot_mode"] = defaults.BootMode
-		if _, secret, _ := s.authenticate(r); secret != "" {
-			v["csrf_token"] = csrf(secret)
+		if token, _ := r.Context().Value(csrfTokenKey{}).(string); token != "" {
+			v["csrf_token"] = token
 		}
 		return write(w, 200, v)
 	})
@@ -651,24 +664,31 @@ func (s *Server) routes() {
 		if err != nil {
 			return err
 		}
-		for _, profile := range profiles {
+		var wg sync.WaitGroup
+		for i := range profiles {
+			profile := profiles[i]
 			route := rt.BundleRoute{WorkerID: profile.WorkerID, LocalInstanceID: profile.LocalInstanceID,
 				InstanceID: profile.RuntimeInstanceID, BundleID: profile.RuntimeBundleID}
 			observed := status.Profiles[route]
 			maps.Copy(profile.Capabilities, observed)
 			if observed != nil && route.Owner() != rt.LocalWorkerID {
-				// Worker samples list supported names. Preserve the exact launch
-				// contract versions and profiles exposed by the remote adapter.
-				if launch, err := s.SystemLaunchCapabilities(r.Context(), route); err == nil {
-					for name, c := range map[string]rt.Capability{rt.SystemBootCapability: launch.Boot,
-						rt.LiveComputeGrowthCapability: launch.Growth, rt.KernelCowLaunchCapability: launch.KernelCow} {
-						if c.Status != "unknown" || !observed[name].Supported {
-							profile.Capabilities[name] = c
+				wg.Add(1)
+				go func(prof registry.RuntimeProfile, rRoute rt.BundleRoute, obs map[string]rt.Capability) {
+					defer wg.Done()
+					// Worker samples list supported names. Preserve the exact launch
+					// contract versions and profiles exposed by the remote adapter.
+					if launch, err := s.SystemLaunchCapabilities(r.Context(), rRoute); err == nil {
+						for name, c := range map[string]rt.Capability{rt.SystemBootCapability: launch.Boot,
+							rt.LiveComputeGrowthCapability: launch.Growth, rt.KernelCowLaunchCapability: launch.KernelCow} {
+							if c.Status != "unknown" || !obs[name].Supported {
+								prof.Capabilities[name] = c
+							}
 						}
 					}
-				}
+				}(profile, route, observed)
 			}
 		}
+		wg.Wait()
 		return list(w, r, profiles, func(profile registry.RuntimeProfile) string { return profile.RuntimeInstanceID })
 	})
 	s.route("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -783,19 +803,27 @@ func (s *Server) machineRoutes() {
 		if err != nil {
 			return err
 		}
-		visible := make([]machineView, 0, len(ms))
+		matched := make([]registry.Machine, 0, len(ms))
 		for _, m := range ms {
 			if scope.Allows("read", m.ID) && machinespec.MatchLabels(metadata[m.ID].Labels, selectors) {
-				v, err := s.viewMachine(r.Context(), m, false)
-				if err != nil {
-					return err
-				}
-				v.projectManagedSSHPrincipal(p)
-				v.Labels, v.DeleteAt = metadata[m.ID].Labels, metadata[m.ID].DeleteAt
-				visible = append(visible, v)
+				matched = append(matched, m)
 			}
 		}
-		return list(w, r, visible, func(m machineView) string { return m.ID })
+		page, next, err := paginate(r, matched, func(m registry.Machine) string { return m.ID })
+		if err != nil {
+			return err
+		}
+		visible := make([]machineView, 0, len(page))
+		for _, m := range page {
+			v, err := s.viewMachine(r.Context(), m, false)
+			if err != nil {
+				return err
+			}
+			v.projectManagedSSHPrincipal(p)
+			v.Labels, v.DeleteAt = metadata[m.ID].Labels, metadata[m.ID].DeleteAt
+			visible = append(visible, v)
+		}
+		return write(w, 200, map[string]any{"items": visible, "next_cursor": next})
 	})
 	s.waitRoutes("machines", "machine", "ready", s.machineSnapshot)
 	s.route("GET /v1/machines/suggest-name", s.suggestMachineName)

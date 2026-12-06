@@ -367,7 +367,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
           </div>)}
         </div>
       </>}
-      <Callout error={observed.error} />
+      <Callout error={observed?.error} />
       {current.error && <div className="callout" role="alert"><strong>{current.error.code}</strong><span>{friendlyText(current.error.message)}</span></div>}
       <div className="actions">
         <a href={"#/operations/" + segment(current.operation_id)} onClick={() => onOpenChange(false)}>{t("View operation", "查看操作")}</a>

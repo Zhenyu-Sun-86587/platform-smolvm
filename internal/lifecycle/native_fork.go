@@ -111,9 +111,6 @@ func (j *Job) driveNativeFork(ctx context.Context, routeError error) error {
 		j.Written = true
 		return j.fail(ctx, &Failure{"RECOVERY_REQUIRED", "dispatched fork has no durable Worker intent"})
 	}
-	if err := readyRuntime(ctx, j.Runtime); err != nil {
-		return err
-	}
 	if err := j.prepareDispatch(ctx); err != nil || j.Op.Terminal() {
 		return err
 	}

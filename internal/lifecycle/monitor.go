@@ -7,6 +7,7 @@ import (
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/tasks"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,7 +44,6 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 	if err != nil || ctl.Maintenance {
 		return
 	}
-	officialReady := readyRuntime(ctx, e.OfficialRuntime()) == nil
 	var guestAttempts map[guestToolsKey]*guestToolsAttempt
 	if e.GuestTools != nil && e.guestToolsSync.TryLock() {
 		guestAttempts = e.snapshotGuestToolsAttempts()
@@ -62,9 +62,22 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 	if err != nil {
 		return
 	}
-	if officialReady {
-		_, _ = e.DB.DB().ExecContext(ctx, "UPDATE leases SET state='suspect',revision=revision+1 WHERE state='active' AND worker_revision IS NULL AND expires_at<=?", time.Now().UnixMilli())
+	hasLegacy := false
+	for _, m := range ms {
+		if m.CurrentBinding != nil && bindingRuntime(*m.CurrentBinding).Legacy() {
+			hasLegacy = true
+			break
+		}
 	}
+	officialReady := false
+	if hasLegacy {
+		officialReady = readyRuntime(ctx, e.OfficialRuntime()) == nil
+		if officialReady {
+			_, _ = e.DB.DB().ExecContext(ctx, "UPDATE leases SET state='suspect',revision=revision+1 WHERE state='active' AND worker_revision IS NULL AND expires_at<=?", time.Now().UnixMilli())
+		}
+	}
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
 	for _, m := range ms {
 		if m.CurrentBinding == nil || m.ActiveOperationID != "" || ctx.Err() != nil {
 			continue
@@ -74,13 +87,32 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		if !custom && !officialReady {
 			continue
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
+		wg.Add(1)
+		go func(m registry.Machine, b registry.Binding, custom bool) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			e.sampleMachine(ctx, started, bootID, m, b, custom, observe)
+		}(m, b, custom)
+	}
+	wg.Wait()
+}
+
+func (e *Engine) sampleMachine(ctx context.Context, started time.Time, bootID string, m registry.Machine, b registry.Binding, custom bool, observe func(string, registry.Observation) error) {
 		var expectedEpoch *int64
 		if custom {
 			expectedEpoch = &b.ExecutionEpoch
 		}
 		adapter, err := e.ForBinding(b)
 		if err != nil {
-			continue
+			return
 		}
 		if custom && b.RuntimeInstanceObjectID != "" {
 			var manager *tasks.Hello
@@ -98,13 +130,13 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 							ExpectedExecutionEpoch: &b.ExecutionEpoch, ExpectedPowerState: b.PowerState,
 							ExpectedCaptureID: b.LastCaptureID,
 						})
-						continue
+						return
 					}
 					if status.Decision != nil && status.Decision.ID != "" && status.Decision.Stage == "completed" &&
 						(status.Power == "HIBERNATED" || status.Power == "STOPPED" && status.StopReason == registry.ReasonOOMPressureEvicted ||
 							status.Power == "RUNNING" && status.Epoch > b.ExecutionEpoch) {
 						if err := e.projectAutoPower(ctx, b, adapter, status, status.Decision.ID, ""); err == nil {
-							continue
+							return
 						}
 					}
 					e.reportActivity(ctx, m, b, adapter, client, status, manager)
@@ -112,20 +144,20 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 			}
 			// Public machine metadata cannot identify a native execution epoch.
 			e.observeNativePower(ctx, b, adapter)
-			continue
+			return
 		}
 		o, err := adapter.Observe(ctx, b.RuntimeName)
 		if err != nil {
 			_ = observe(b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", GuestManagementStatus: "unknown", ExpectedExecutionEpoch: expectedEpoch})
-			continue
+			return
 		}
 		if o.Labels["platform.binding"] != b.ID {
 			_ = observe(b.ID, registry.Observation{ObservedState: "unknown", Availability: "blocked", ExpectedExecutionEpoch: expectedEpoch})
-			continue
+			return
 		}
 		if custom {
 			if e.observeNativePower(ctx, b, adapter) {
-				continue
+				return
 			}
 			x := Evidence(o)
 			x.ExpectedRuntimeIdentity = b.RuntimeIdentity
@@ -136,7 +168,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 				x.WorkloadError = o.WorkloadError
 			}
 			_ = observe(b.ID, x)
-			continue
+			return
 		}
 		var uncertainty string
 		switch {
@@ -149,7 +181,7 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 		}
 		if uncertainty != "" {
 			if err := e.recordTaskUncertainty(ctx, b, o.ObservedAt, uncertainty); err != nil {
-				continue
+				return
 			}
 		}
 		x := Evidence(o)
@@ -185,26 +217,26 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 			e.refreshSSH(ctx, m, &x)
 		}
 		if err = observe(b.ID, x); err != nil {
-			continue
+			return
 		}
 		if time.Since(started) < time.Duration(e.Config.Lifecycle.StartupGuard)*time.Second || !idleAllowed || m.KeepRunning || m.LastUserActivityAt == nil || strings.Contains(strings.ToLower(o.StateReason), "pressure") {
-			continue
+			return
 		}
 		var policy IdlePolicy
 		if json.Unmarshal(m.IdlePolicy, &policy) != nil || !policy.Enabled || time.Since(*m.LastUserActivityAt) < time.Duration(policy.Timeout)*time.Second {
-			continue
+			return
 		}
 		var n int
 		if err = e.DB.ReadDB().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM leases WHERE machine_id=? AND state!='released' AND binding_generation=?) + (SELECT count(*) FROM dependencies WHERE parent_binding_id=? AND kind='live_branch_resource' AND status!='released') + (SELECT count(*) FROM exec_sessions WHERE machine_id=? AND state NOT IN ('done','exited','lost','failed'))`, m.ID, b.Generation, b.ID, m.ID).Scan(&n); err != nil || n > 0 {
-			continue
+			return
 		}
 		var owner string
 		if owner, err = e.DB.OwnerID(ctx); err != nil {
-			continue
+			return
 		}
 		ctl, err := e.DB.Control(ctx)
 		if err != nil {
-			continue
+			return
 		}
 		e.mu.Lock()
 		if e.holds[m.ID] == 0 {
@@ -212,5 +244,4 @@ func (e *Engine) sample(ctx context.Context, started time.Time, bootID string) {
 			_, _, _ = e.DB.Accept(ctx, registry.AcceptRequest{PrincipalID: owner, Epoch: ctl.ControlEpoch, Key: key, Scope: "POST /internal/idle/" + m.ID, Kind: "idle_pause", MachineID: m.ID, ExpectedRevision: m.Revision, ExpectedGeneration: b.Generation, Heavy: true, Request: JSON(map[string]any{"reason": "idle", "last_user_activity_at": m.LastUserActivityAt})})
 		}
 		e.mu.Unlock()
-	}
 }

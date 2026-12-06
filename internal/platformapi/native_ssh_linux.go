@@ -47,17 +47,28 @@ func (s *Server) nativeSSHRoutes() {
 			if err != nil {
 				return err
 			}
+			disabledSSH := map[string]bool{}
+			rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT machine_id FROM machine_ingress WHERE ssh_enabled=0")
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var mid string
+				if err := rows.Scan(&mid); err != nil {
+					rows.Close()
+					return err
+				}
+				disabledSSH[mid] = true
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 			for _, m := range machines {
 				entry, live := s.nativeSSH.Load(m.ID)
-				if !live || !p.Allows(auth.ActionManage, m.ID) {
+				if !live || !p.Allows(auth.ActionManage, m.ID) || disabledSSH[m.ID] {
 					continue
-				}
-				if _, err := s.sshIngressRevision(ctx, m.ID); err != nil {
-					var disabled *lifecycle.Failure
-					if errors.As(err, &disabled) && disabled.Code == "SSH_INGRESS_DISABLED" {
-						continue
-					}
-					return err
 				}
 				ep := entry.(*nativeSSHListener).nativeSSHEndpoint
 				ep.Name = m.Name
@@ -370,7 +381,7 @@ func (s *Server) serveNativeSSH(parent context.Context, conn net.Conn, ep native
 		return err
 	}
 	before, worker, err := s.managedSSHBinding(admission, mid)
-	if err != nil || authorized(admission) != nil {
+	if err != nil {
 		return
 	}
 	b, release, err := s.AccessAt(admission, p, mid, lifecycle.AccessEndpoint{Trigger: "api_access", Revision: 1,

@@ -63,45 +63,72 @@ func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, erro
 			return status, err
 		}
 	}
-	for _, route := range routes {
+	type routeProbe struct {
+		ok     bool
+		route  rt.BundleRoute
+		health rt.Health
+		caps   map[string]rt.Capability
+	}
+	probes := make([]routeProbe, len(routes))
+	var wg sync.WaitGroup
+	for i, route := range routes {
 		adapter, err := s.ForBinding(route.Binding)
 		if err != nil || adapter == nil {
 			continue
 		}
-		var health rt.Health
-		var caps map[string]rt.Capability
 		if sample := route.Sample; sample != nil {
 			// NodeGateway has already verified the runtime identity and readyz.
-			health = rt.Health{Status: "ok", Version: sample.RuntimeVersion}
-			caps = make(map[string]rt.Capability, len(sample.Capabilities))
+			caps := make(map[string]rt.Capability, len(sample.Capabilities))
 			for _, name := range sample.Capabilities {
 				caps[name] = rt.Capability{Status: "supported", Supported: true}
 			}
-		} else if reporter, ok := adapter.(interface {
-			RuntimeStatus(context.Context) (rt.Health, map[string]rt.Capability, error)
-		}); ok {
-			health, caps, err = reporter.RuntimeStatus(ctx)
-			if err != nil {
-				continue
+			probes[i] = routeProbe{
+				ok:     true,
+				route:  route.BundleRoute(),
+				health: rt.Health{Status: "ok", Version: sample.RuntimeVersion},
+				caps:   caps,
 			}
-		} else {
-			if adapter.Ready(ctx) != nil {
-				continue
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, rtRoute rt.BundleRoute, ad rt.Adapter) {
+			defer wg.Done()
+			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if reporter, ok := ad.(interface {
+				RuntimeStatus(context.Context) (rt.Health, map[string]rt.Capability, error)
+			}); ok {
+				health, caps, err := reporter.RuntimeStatus(probeCtx)
+				if err != nil {
+					return
+				}
+				probes[idx] = routeProbe{ok: true, route: rtRoute, health: health, caps: caps}
+				return
 			}
-			health, _ = adapter.Health(ctx)
-			launch, err := s.SystemLaunchCapabilities(ctx, route.BundleRoute())
-			if err == nil {
+			if ad.Ready(probeCtx) != nil {
+				return
+			}
+			health, _ := ad.Health(probeCtx)
+			var caps map[string]rt.Capability
+			if launch, err := s.SystemLaunchCapabilities(probeCtx, rtRoute); err == nil {
 				caps = map[string]rt.Capability{rt.SystemBootCapability: launch.Boot,
 					rt.LiveComputeGrowthCapability: launch.Growth, rt.KernelCowLaunchCapability: launch.KernelCow}
 			}
+			probes[idx] = routeProbe{ok: true, route: rtRoute, health: health, caps: caps}
+		}(i, route.BundleRoute(), adapter)
+	}
+	wg.Wait()
+	for _, probe := range probes {
+		if !probe.ok {
+			continue
 		}
 		if !status.Ready || status.Health.Version == "" {
-			status.Health = health
+			status.Health = probe.health
 		}
 		status.Ready = true
 		profile := rt.FullStateCapabilities(false)
-		maps.Copy(profile, caps)
-		status.Profiles[route.BundleRoute()] = profile
+		maps.Copy(profile, probe.caps)
+		status.Profiles[probe.route] = profile
 	}
 	for _, b := range bindings {
 		profile := status.Profiles[b.BundleRoute()]
