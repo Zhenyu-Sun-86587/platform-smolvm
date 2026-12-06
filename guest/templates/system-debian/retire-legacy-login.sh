@@ -24,9 +24,9 @@ if old_config; then
     sed -E 's/^AllowUsers (pock )?dev root$/AllowUsers pock root/' "$config" >"$tmp"
     chmod --reference="$config" "$tmp"
     mv -fT -- "$tmp" "$config"
-    if systemctl is-active --quiet sandbox-managed-sshd.service; then
+    if [ -d /run/systemd/system ] && systemctl is-active --quiet sandbox-managed-sshd.service; then
         # HUP rereads configuration without terminating current sessions.
-        systemctl kill --kill-whom=main --signal=HUP sandbox-managed-sshd.service
+        systemctl kill --kill-who=main --signal=HUP sandbox-managed-sshd.service
     fi
 fi
 )

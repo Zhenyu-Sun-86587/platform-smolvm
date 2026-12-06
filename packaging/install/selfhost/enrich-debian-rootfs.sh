@@ -168,8 +168,13 @@ done
 DIRS
 }
 missing=$(missing_packages)
+gh_path=/usr/local/bin/gh
+if [[ $(guest readlink "$gh_path") == sandbox-git-credential ]]; then
+    # In an assembled guest, the wrapper needs /proc and delegates here.
+    gh_path=/usr/local/libexec/sandbox-platform/gh
+fi
 gh_ready() {
-    guest /usr/local/bin/gh --version 2>/dev/null | grep -F "gh version $gh_version " >/dev/null
+    guest "$gh_path" --version 2>/dev/null | grep -F "gh version $gh_version " >/dev/null
 }
 if [[ -z $missing && $fsck_result == 0 ]] &&
     grep -Eq '^Filesystem state:[[:space:]]+clean$' <<<"$metadata" &&
@@ -205,7 +210,8 @@ if ! gh_ready; then
     curl -fLsS --retry 3 --connect-timeout 15 -o "$stage/gh.tar.gz" \
         "https://github.com/cli/cli/releases/download/v${gh_version}/${gh_archive}.tar.gz"
     (cd "$stage" && echo "$gh_archive_sha  gh.tar.gz" | sha256sum -c -)
-    tar -xzO -f "$stage/gh.tar.gz" "$gh_archive/bin/gh" | guest sh -ec 'mkdir -p /usr/local/bin; cat >/usr/local/bin/gh; chmod 0755 /usr/local/bin/gh'
+    tar -xzf "$stage/gh.tar.gz" -C "$stage" "$gh_archive/bin/gh"
+    install -D -T -m 0755 -- "$stage/$gh_archive/bin/gh" "$root$gh_path"
     gh_ready || die "GitHub CLI verification failed"
 fi
 legacy_keys clean
