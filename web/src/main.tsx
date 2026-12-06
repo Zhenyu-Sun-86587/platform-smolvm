@@ -229,11 +229,16 @@ function App() {
     const abort = new AbortController()
     let updateTimer: ReturnType<typeof setTimeout> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
+    let interrupted = false
+    const onOpen = () => {
+      if (abort.signal.aborted) return
+      interrupted = false
+      setStreamError(undefined)
+    }
     const read = async () => {
       try {
-        for await (const event of api.events(streamID.current, abort.signal)) {
+        for await (const event of api.events(streamID.current, abort.signal, onOpen)) {
           if (event.id) streamID.current = event.id
-          setStreamError(undefined)
           updateTimer ??= setTimeout(() => { updateTimer = undefined; refresh() }, 240)
         }
       } catch (error) {
@@ -243,7 +248,9 @@ function App() {
           streamID.current = ""
           refresh()
         } else {
-          setStreamError(error)
+          // A transient interruption can recover on the next connection without a banner.
+          if (interrupted) setStreamError(error)
+          interrupted = true
         }
       }
       if (!abort.signal.aborted) timer = setTimeout(read, 2000)
@@ -404,7 +411,7 @@ function App() {
       setStreamError(undefined)
       setPowerError(undefined)
       setAuth("signed_out")
-    }).catch(setStreamError)
+    }).catch(setSessionError)
   }
   const dialog = config && <Dialog config={config} close={() => setDialog(undefined)} />
   if (at.page === "terminal" || at.page === "desktop") {

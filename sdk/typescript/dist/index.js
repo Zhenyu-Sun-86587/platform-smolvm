@@ -253,7 +253,8 @@ export class Client {
             offset = next;
         }
     }
-    async *events(lastEventId = "", signal) {
+    /** onOpen runs when the response stream opens, even if there are no events to deliver. */
+    async *events(lastEventId = "", signal, onOpen) {
         const headers = new Headers({ Accept: "text/event-stream" });
         if (lastEventId)
             headers.set("Last-Event-ID", lastEventId);
@@ -267,6 +268,7 @@ export class Client {
         let data = [];
         let dataSize = 0;
         try {
+            onOpen?.();
             for (;;) {
                 const { value, done } = await reader.read();
                 if (done)

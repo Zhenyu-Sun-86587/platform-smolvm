@@ -1035,7 +1035,8 @@ export declare class Client {
     page<T>(path: string, { cursor, limit, signal }?: PageOptions): Promise<Page<T>>;
     pages<T>(path: string, limit?: number, signal?: AbortSignal): AsyncGenerator<T>;
     taskOutput(id: string, stream?: string, offset?: number, signal?: AbortSignal): AsyncGenerator<TaskChunk>;
-    events(lastEventId?: string, signal?: AbortSignal): AsyncGenerator<PlatformEvent>;
+    /** onOpen runs when the response stream opens, even if there are no events to deliver. */
+    events(lastEventId?: string, signal?: AbortSignal, onOpen?: () => void): AsyncGenerator<PlatformEvent>;
     followEvents(options?: FollowEventsOptions): AsyncGenerator<PlatformEvent, any, any>;
     browserSocket(path: string, ticketPath: string, protocol: string, signal?: AbortSignal): Promise<WebSocket>;
     socket<T>(path: string, protocol: string, connect: (url: URL, protocol: string, headers: Headers) => T): T;

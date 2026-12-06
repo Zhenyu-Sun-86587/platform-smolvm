@@ -911,7 +911,8 @@ export class Client {
     }
   }
 
-  async *events(lastEventId = "", signal?: AbortSignal): AsyncGenerator<PlatformEvent> {
+  /** onOpen runs when the response stream opens, even if there are no events to deliver. */
+  async *events(lastEventId = "", signal?: AbortSignal, onOpen?: () => void): AsyncGenerator<PlatformEvent> {
     const headers = new Headers({ Accept: "text/event-stream" })
     if (lastEventId) headers.set("Last-Event-ID", lastEventId)
     const response = await this.response("events", { headers, signal })
@@ -923,6 +924,7 @@ export class Client {
     let data: string[] = []
     let dataSize = 0
     try {
+      onOpen?.()
       for (;;) {
         const { value, done } = await reader.read()
         if (done) return

@@ -92,6 +92,16 @@ test("browser wait, paginated output and write receipt recovery", async t => {
   assert.deepEqual(replay.map(e => e.id), ["epoch:1", "epoch:2"])
 })
 
+test("an idle event stream opens without yielding an event", async t => {
+  const client = new BrowserClient(origin, "token", { fetch: async () =>
+    new Response(": connected\n\n", { headers: { "Content-Type": "text/event-stream" } }),
+  })
+  t.after(() => client.close())
+  let opened = 0
+  assert.deepEqual(await collect(client.events("", undefined, () => { opened++ })), [])
+  assert.equal(opened, 1)
+})
+
 test("Node files stream to an atomic destination and retain the original upload", async t => {
   const tmp = await mkdtemp(join(tmpdir(), "sandbox-node-test-"))
   t.after(() => rm(tmp, { recursive: true, force: true }))
