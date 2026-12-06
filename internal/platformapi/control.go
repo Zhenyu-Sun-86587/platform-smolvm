@@ -77,13 +77,6 @@ func (s *Server) observeRuntimeStatus(ctx context.Context) (controlRuntime, erro
 			for _, name := range sample.Capabilities {
 				caps[name] = rt.Capability{Status: "supported", Supported: true}
 			}
-			// Older Workers did not include their version in the heartbeat.
-			if health.Version == "" && (!status.Ready || status.Health.Version == "") {
-				observed, err := adapter.Health(ctx)
-				if err == nil {
-					health = observed
-				}
-			}
 		} else if reporter, ok := adapter.(interface {
 			RuntimeStatus(context.Context) (rt.Health, map[string]rt.Capability, error)
 		}); ok {

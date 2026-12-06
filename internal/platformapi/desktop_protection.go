@@ -140,13 +140,7 @@ func (s *Server) admitDesktop(ctx context.Context, id string, p auth.Principal) 
 		return session, s.verifyDesktop(ctx, id, p)
 	}
 	if !session.workerRev.Valid {
-		if err := s.upgradeDesktop(ctx, id, binding, p); err != nil {
-			return session, err
-		}
-		session, err = s.desktopFor(ctx, id, p)
-		if err != nil {
-			return session, err
-		}
+		return session, desktopEnded()
 	}
 	ack, err := desktopProtectionStatus(ctx, client, lifecycle.WorkerExecution(binding), session.LeaseID, session.leaseOwner)
 	if err != nil {
@@ -157,37 +151,6 @@ func (s *Server) admitDesktop(ctx context.Context, id string, p auth.Principal) 
 		return session, desktopEnded()
 	}
 	return session, s.verifyDesktop(ctx, id, p)
-}
-
-// Upgrade preserves the ID, deadline and execution of a legacy SQL-only
-// desktop session. A session already published on a prior execution is fenced.
-func (s *Server) upgradeDesktop(ctx context.Context, id string, binding registry.Binding, p auth.Principal) error {
-	unlock, err := s.lockLeaseDelivery(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	session, err := s.desktopFor(ctx, id, p)
-	if err != nil || session.workerRev.Valid {
-		return err
-	}
-	if binding.PowerState == registry.PowerHibernated || binding.PowerState == registry.PowerStopped {
-		return desktopEnded()
-	}
-	if err := s.DB.Write(ctx, func(tx *sql.Tx) error {
-		if err := desktopValid(ctx, tx, id); err != nil {
-			return err
-		}
-		var controlEpoch string
-		if err := tx.QueryRowContext(ctx, "SELECT control_epoch FROM desktop_sessions WHERE id=?", id).Scan(&controlEpoch); err != nil {
-			return err
-		}
-		ttl := int64((time.Until(session.Expires) + time.Second - 1) / time.Second)
-		return s.createDesktopIntent(ctx, tx, session, binding, controlEpoch, ttl, true)
-	}); err != nil {
-		return err
-	}
-	return s.driveDesktopIntent(ctx, id, p)
 }
 
 func desktopProtectionStatus(ctx context.Context, client workerclient.LifecycleControl, scope workerclient.Execution, lease, principal string) (desktopProtection, error) {

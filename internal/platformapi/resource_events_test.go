@@ -19,7 +19,7 @@ func TestEventAudienceFollowsOwnerAndMachineScope(t *testing.T) {
 	if !permitsEvent(guest, volume) {
 		t.Fatal("owner's machine-scoped volume event was hidden")
 	}
-	if permitsEvent(owner, registry.Event{Type: "auth", Audience: "legacy"}) || permitsEvent(guest, registry.Event{Type: "auth", Audience: "admin"}) {
+	if permitsEvent(owner, registry.Event{Type: "auth", Audience: "admin"}) || permitsEvent(guest, registry.Event{Type: "auth", Audience: "admin"}) {
 		t.Fatal("limited token can observe an administrator event")
 	}
 }

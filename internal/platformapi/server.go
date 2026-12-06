@@ -708,10 +708,6 @@ func (s *Server) routes() {
 		if err := json.Unmarshal(raw, &receipt); err != nil {
 			return err
 		}
-		// Earlier releases saved issuance receipts without a revision.
-		if receipt.Revision == 0 {
-			receipt.Revision = 1
-		}
 		return write(w, http.StatusOK, receipt)
 	})
 	s.route("DELETE /v1/tokens/{token}", func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -1144,10 +1140,6 @@ func permitsEvent(p auth.Principal, event registry.Event) bool {
 		return p.Allows(auth.ActionAdmin, "")
 	case "owner":
 		return p.ID == event.AudienceOwner && p.Allows(auth.ActionRead, event.MachineID)
-	case "legacy":
-		if event.Type == "auth" || event.Type == "maintenance" || event.MachineID == "" && event.Type == "operation" {
-			return p.Allows(auth.ActionAdmin, "")
-		}
 	}
 	return p.Allows(auth.ActionRead, event.MachineID)
 }

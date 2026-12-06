@@ -15,13 +15,12 @@ import (
 )
 
 const (
-	KeyName       = "sealed-key-v1"
-	BlobDir       = "sealed-v1"
-	TaskKeyName   = "task-env-key-v1"
-	TaskBlobDir   = "task-env-v1"
-	LegacyTaskDir = "task-env"
-	keySize       = 32
-	format        = "SAE1"
+	KeyName     = "sealed-key-v1"
+	BlobDir     = "sealed-v1"
+	TaskKeyName = "task-env-key-v1"
+	TaskBlobDir = "task-env-v1"
+	keySize     = 32
+	format      = "SAE1"
 )
 
 var (
@@ -137,13 +136,6 @@ func (s *Store) OpenTaskEnv(id string) ([]byte, error) {
 		return nil, ErrInvalidRef
 	}
 	body, err := os.ReadFile(filepath.Join(s.dir, TaskBlobDir, id))
-	if errors.Is(err, os.ErrNotExist) {
-		legacy, err := os.ReadFile(filepath.Join(s.dir, LegacyTaskDir, id))
-		if err != nil {
-			return nil, err
-		}
-		return CheckTaskEnv(id, legacy)
-	}
 	if err != nil {
 		return nil, err
 	}

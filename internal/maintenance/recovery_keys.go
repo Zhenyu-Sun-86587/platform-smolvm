@@ -93,7 +93,6 @@ func recoveryPaths(cfg config.Config) map[string]string {
 	return map[string]string{
 		"signer":       cfg.Storage.KeyFile,
 		"task-env-key": filepath.Join(secrets, sealed.TaskKeyName),
-		"task-env":     filepath.Join(secrets, sealed.LegacyTaskDir),
 		"task-env-v1":  filepath.Join(secrets, sealed.TaskBlobDir),
 		"ssh":          filepath.Join(secrets, "ssh"),
 		sealed.KeyName: filepath.Join(secrets, sealed.KeyName),
@@ -108,7 +107,7 @@ func recoveryDestination(paths map[string]string, member string) string {
 		if !hasName {
 			return paths[dir]
 		}
-	case "task-env", "task-env-v1", "ssh", sealed.BlobDir:
+	case "task-env-v1", "ssh", sealed.BlobDir:
 		if hasName && name != "." && !strings.HasPrefix(name, ".") && filepath.IsLocal(name) && filepath.Base(name) == name {
 			return filepath.Join(paths[dir], name)
 		}
