@@ -3,6 +3,7 @@ package backups
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"os"
@@ -27,8 +28,10 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 		if checkRetention {
 			nextRetention = now.Add(time.Minute)
 		}
+		hadErr := false
 		for _, reconcile := range machine {
 			if err := reconcile(ctx, now, checkRetention); err != nil && ctx.Err() == nil {
+				hadErr = true
 				slog.Warn("machine backup schedules await reconciliation", "error", err)
 			}
 		}
@@ -38,11 +41,12 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 				return
 			}
 			if err := runPolicy(ctx, db, cfg, configPath, policy, checkRetention); err != nil && ctx.Err() == nil {
+				hadErr = true
 				slog.Warn("backup policy awaits reconciliation", "policy_id", policy.ID, "error", err)
 			}
 		}
-		wait := 30 * time.Second
-		if len(cfg.Backups) > 0 || hasMachineBackupSchedules(ctx, db) {
+		wait := nextBackupWait(ctx, db, cfg, now)
+		if hadErr && wait > time.Second {
 			wait = time.Second
 		}
 		timer := time.NewTimer(wait)
@@ -59,12 +63,26 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 	}
 }
 
-func hasMachineBackupSchedules(ctx context.Context, db *registry.Store) bool {
-	var present bool
-	if err := db.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM machine_backup_schedules)").Scan(&present); err != nil {
-		return true
+func nextBackupWait(ctx context.Context, db *registry.Store, cfg config.Config, now time.Time) time.Duration {
+	const maxWait = 30 * time.Second
+	if len(cfg.Backups) > 0 {
+		return time.Second
 	}
-	return present
+	var nextAt sql.NullInt64
+	if err := db.ReadDB().QueryRowContext(ctx, "SELECT MIN(next_at) FROM machine_backup_schedules").Scan(&nextAt); err != nil {
+		return time.Second
+	}
+	if !nextAt.Valid {
+		return maxWait
+	}
+	until := time.UnixMilli(nextAt.Int64).Sub(now)
+	if until <= time.Second {
+		return time.Second
+	}
+	if until < maxWait {
+		return until
+	}
+	return maxWait
 }
 
 func runPolicy(ctx context.Context, db *registry.Store, cfg config.Config, configPath string, policy config.BackupPolicy, checkRetention bool) error {

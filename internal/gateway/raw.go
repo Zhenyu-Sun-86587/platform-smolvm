@@ -134,48 +134,57 @@ func rawUDPFlow(ctx context.Context, public *net.UDPConn, addr netip.AddrPort, p
 		}
 	}()
 	watch := authWatchFrom(ctx)
-	for {
-		var (
-			changed <-chan struct{}
-			release func()
-		)
-		if watch != nil {
-			changed, release = watch()
+	var (
+		changed      <-chan struct{}
+		releaseWatch func()
+	)
+	subscribeAndCheck := func() bool {
+		if releaseWatch != nil {
+			releaseWatch()
+			releaseWatch = nil
+			changed = nil
 		}
-		timer := time.NewTimer(time.Second)
+		if watch != nil {
+			changed, releaseWatch = watch()
+		}
+		return check(ctx) == nil
+	}
+	defer func() {
+		if releaseWatch != nil {
+			releaseWatch()
+		}
+	}()
+	if !subscribeAndCheck() {
+		return
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	resetTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(time.Second)
+	}
+	for {
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			if release != nil {
-				release()
-			}
 			return
 		case <-finished:
-			timer.Stop()
-			if release != nil {
-				release()
-			}
 			return
 		case <-changed:
-			timer.Stop()
-			if release != nil {
-				release()
-			}
-			if check(ctx) != nil {
+			if !subscribeAndCheck() {
 				return
 			}
+			resetTimer()
 		case <-timer.C:
-			if release != nil {
-				release()
-			}
-			if check(ctx) != nil {
+			if !subscribeAndCheck() {
 				return
 			}
+			resetTimer()
 		case b := <-packets:
-			timer.Stop()
-			if release != nil {
-				release()
-			}
 			if check(ctx) != nil {
 				return
 			}

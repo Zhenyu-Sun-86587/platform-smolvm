@@ -47,18 +47,38 @@ func (s *Server) RunAutomations(ctx context.Context) {
 }
 
 func (s *Server) nextAutomationWait(ctx context.Context, now time.Time) time.Duration {
-	var hasWork bool
+	const maxWait = 30 * time.Second
+	var activeWork bool
 	err := s.DB.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM automation_jobs j JOIN machines m ON m.id=j.machine_id WHERE m.deleted_at IS NULL
-		UNION ALL
 		SELECT 1 FROM automation_deliveries WHERE state IN ('pending','claimed')
 		UNION ALL
 		SELECT 1 FROM automation_runs WHERE state IN ('accepted','starting','running','cancelling')
-	)`).Scan(&hasWork)
-	if err != nil || hasWork {
+	)`).Scan(&activeWork)
+	if err != nil || activeWork {
 		return time.Second
 	}
-	return 30 * time.Second
+	var nextWake, nextAttempt sql.NullInt64
+	err = s.DB.ReadDB().QueryRowContext(ctx, `SELECT
+		MIN(CASE WHEN json_extract(j.body,'$.enabled')=1 THEN j.next_wake_at END),
+		MIN(CASE WHEN j.state IN ('blocked','retrying') THEN COALESCE(j.next_attempt_at, 0) END)
+		FROM automation_jobs j JOIN machines m ON m.id=j.machine_id WHERE m.deleted_at IS NULL`).Scan(&nextWake, &nextAttempt)
+	if err != nil {
+		return time.Second
+	}
+	wait := maxWait
+	for _, ts := range []sql.NullInt64{nextWake, nextAttempt} {
+		if !ts.Valid {
+			continue
+		}
+		d := time.UnixMilli(ts.Int64).Sub(now)
+		if d <= time.Second {
+			return time.Second
+		}
+		if d < wait {
+			wait = d
+		}
+	}
+	return wait
 }
 
 func (s *Server) automationTick(ctx, runCtx context.Context, now time.Time) error {

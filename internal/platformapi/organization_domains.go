@@ -133,6 +133,7 @@ func (s *Server) mutateOrganizationDomain(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
+	s.DB.Notify("events")
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
@@ -140,30 +141,30 @@ func (s *Server) mutateOrganizationDomain(w http.ResponseWriter, r *http.Request
 	return write(w, http.StatusOK, raw)
 }
 
-func (s *Server) checkOrganizationDomains(ctx context.Context, resolver domainResolver) {
+func (s *Server) checkOrganizationDomains(ctx context.Context, resolver domainResolver) bool {
 	dns, ok := resolver.(interface {
 		LookupTXT(context.Context, string) ([]string, error)
 	})
 	if !ok {
-		return
+		return false
 	}
 	rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT host,organization_id,claim_id,verified FROM organization_domains")
 	if err != nil {
-		return
+		return true
 	}
 	var domains []organizationDomain
 	for rows.Next() {
 		domain, err := readOrganizationDomain(rows)
 		if err != nil {
 			rows.Close()
-			return
+			return true
 		}
 		domains = append(domains, domain)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return
+		return true
 	}
 	for _, domain := range domains {
 		probe, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -173,6 +174,7 @@ func (s *Server) checkOrganizationDomains(ctx context.Context, resolver domainRe
 		_, _ = s.DB.DB().ExecContext(ctx, "UPDATE organization_domains SET verified=? WHERE host=? AND claim_id=? AND verified<>?",
 			verified, domain.Host, domain.Claim, verified)
 	}
+	return len(domains) > 0
 }
 
 func containsDNSProof(records []string, wanted string) bool {

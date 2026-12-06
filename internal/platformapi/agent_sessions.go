@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"sandbox-platform/internal/agents"
@@ -648,11 +649,11 @@ func agentEventReadError(err error) *agentEventStreamError {
 func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, after uint64, limit int) error {
 	ctx, cancel := context.WithCancelCause(s.withAuthWatch(r.Context()))
 	defer cancel(nil)
-	check := func() error {
-		if delegated := agentDelegationFrom(ctx); delegated != nil {
-			return delegated.check(ctx)
+	check := func(checkCtx context.Context) error {
+		if delegated := agentDelegationFrom(checkCtx); delegated != nil {
+			return delegated.check(checkCtx)
 		}
-		current, _, err := s.authenticate(r)
+		current, _, err := s.authenticate(r.WithContext(checkCtx))
 		if err != nil {
 			return err
 		}
@@ -665,21 +666,30 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 	if err != nil {
 		return err
 	}
-	if err := check(); err != nil {
+	if err := check(ctx); err != nil {
 		return err
 	}
 	w.Header().Add("Vary", "Accept")
 	w.Header().Set("Content-Type", agentEventStreamType)
 	w.Header().Set("X-Accel-Buffering", "no")
 	encoder, controller := json.NewEncoder(w), http.NewResponseController(w)
+	stopWrite := context.AfterFunc(ctx, func() {
+		_ = controller.SetWriteDeadline(time.Now())
+	})
+	defer stopWrite()
 	flush := func(page agentEventPage) bool {
+		_ = controller.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		return encoder.Encode(page) == nil && controller.Flush() == nil
 	}
 	if !flush(page) || page.Complete {
 		return nil
 	}
 	after = page.Next
-	go gateway.RecheckWhileActive(ctx, func(context.Context) error { return check() }, cancel)
+	var recheckErr atomic.Pointer[error]
+	go gateway.RecheckWhileActive(ctx, check, func(err error) {
+		recheckErr.CompareAndSwap(nil, &err)
+		cancel(err)
+	})
 	heartbeat := time.NewTicker(5 * time.Second)
 	defer heartbeat.Stop()
 
@@ -696,6 +706,7 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 		return result
 	}
 	failStream := func(err error) error {
+		_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		flush(agentEventPage{Next: after, Error: agentEventReadError(err)})
 		return nil
 	}
@@ -703,8 +714,8 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 	for {
 		select {
 		case <-ctx.Done():
-			if cause := context.Cause(ctx); errors.Is(cause, auth.ErrUnauthenticated) || errors.Is(cause, auth.ErrForbidden) {
-				return failStream(cause)
+			if ptr := recheckErr.Load(); ptr != nil && *ptr != nil {
+				return failStream(*ptr)
 			}
 			return nil
 		case <-heartbeat.C:
@@ -717,7 +728,7 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 				pending = nil
 				continue
 			}
-			if err := check(); err != nil {
+			if err := check(ctx); err != nil {
 				return failStream(err)
 			}
 			if result.err != nil {
@@ -1290,10 +1301,15 @@ func (s *Server) RunAgentSessions(ctx context.Context) {
 	var cursor string
 	var lastPrune time.Time
 	for ctx.Err() == nil {
+		changed, release := s.DB.Watch("events")
 		active := false
 		control, err := s.DB.Control(ctx)
 		if err == nil && !control.Maintenance {
 			ids, err := s.agentIndex().ActiveMachines(ctx, cursor)
+			if err == nil && len(ids) == 0 && cursor != "" {
+				cursor = ""
+				ids, err = s.agentIndex().ActiveMachines(ctx, "")
+			}
 			if err == nil {
 				active = len(ids) > 0
 				for _, id := range ids {
@@ -1320,11 +1336,15 @@ func (s *Server) RunAgentSessions(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			release()
 			return
 		case <-s.agentSessionsWake:
 			timer.Stop()
+		case <-changed:
+			timer.Stop()
 		case <-timer.C:
 		}
+		release()
 	}
 }
 

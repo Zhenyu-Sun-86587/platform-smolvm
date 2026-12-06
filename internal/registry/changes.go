@@ -71,6 +71,17 @@ func (s *Store) signal(key string) {
 	}
 }
 
+// Notify wakes active Watch subscribers for the given topic keys after a durable commit.
+func (s *Store) Notify(keys ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range keys {
+		if key != "" {
+			s.signal(key)
+		}
+	}
+}
+
 func (s *Store) OnOperationCommitted(run func(string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

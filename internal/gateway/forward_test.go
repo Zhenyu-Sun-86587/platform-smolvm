@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,23 +146,49 @@ func TestHTTPWakeHeader(t *testing.T) {
 	}
 }
 
+type generationWatchHub struct {
+	mu   sync.Mutex
+	done chan struct{}
+}
+
+func newGenerationWatchHub() *generationWatchHub {
+	return &generationWatchHub{done: make(chan struct{})}
+}
+
+func (h *generationWatchHub) watch() (<-chan struct{}, func()) {
+	h.mu.Lock()
+	ch := h.done
+	h.mu.Unlock()
+	return ch, func() {}
+}
+
+func (h *generationWatchHub) signal() {
+	h.mu.Lock()
+	close(h.done)
+	h.done = make(chan struct{})
+	h.mu.Unlock()
+}
+
 func TestRecheckWhileActiveWakesImmediatelyOnAuthEvent(t *testing.T) {
-	ch := make(chan struct{})
+	hub := newGenerationWatchHub()
 	var revoked atomic.Bool
-	ctx := WithAuthWatch(t.Context(), func() (<-chan struct{}, func()) {
-		return ch, func() {}
-	})
+	ctx := WithAuthWatch(t.Context(), hub.watch)
+	firstChecked := make(chan struct{}, 1)
 	denied := make(chan error, 1)
 	go RecheckWhileActive(ctx, func(context.Context) error {
+		select {
+		case firstChecked <- struct{}{}:
+		default:
+		}
 		if revoked.Load() {
 			return errors.New("revoked")
 		}
 		return nil
 	}, func(err error) { denied <- err })
 
-	time.Sleep(15 * time.Millisecond)
+	<-firstChecked
 	revoked.Store(true)
-	close(ch)
+	hub.signal()
 	select {
 	case err := <-denied:
 		if err == nil || err.Error() != "revoked" {
@@ -170,4 +197,60 @@ func TestRecheckWhileActiveWakesImmediatelyOnAuthEvent(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("RecheckWhileActive did not wake promptly on authorization event")
 	}
+}
+
+func TestRecheckWhileActiveDoesNotMissConcurrentRevocation(t *testing.T) {
+	t.Run("revoked_before_start", func(t *testing.T) {
+		hub := newGenerationWatchHub()
+		ctx := WithAuthWatch(t.Context(), hub.watch)
+		denied := make(chan error, 1)
+		go RecheckWhileActive(ctx, func(context.Context) error {
+			return errors.New("already_revoked")
+		}, func(err error) { denied <- err })
+		select {
+		case err := <-denied:
+			if err == nil || err.Error() != "already_revoked" {
+				t.Fatalf("unexpected denied error: %v", err)
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("RecheckWhileActive waited before detecting pre-existing revocation")
+		}
+	})
+
+	t.Run("revoked_after_snapshot_during_check", func(t *testing.T) {
+		hub := newGenerationWatchHub()
+		var revoked atomic.Bool
+		var calls atomic.Int32
+		snapshotRead := make(chan struct{})
+		releaseCheck := make(chan struct{})
+		ctx := WithAuthWatch(t.Context(), hub.watch)
+		denied := make(chan error, 1)
+		go RecheckWhileActive(ctx, func(context.Context) error {
+			n := calls.Add(1)
+			seen := revoked.Load()
+			if n == 1 {
+				close(snapshotRead)
+				<-releaseCheck
+			}
+			if seen {
+				return errors.New("revoked_in_flight")
+			}
+			return nil
+		}, func(err error) { denied <- err })
+
+		<-snapshotRead
+		// Commit revocation and signal AFTER check #1 read old state, BEFORE check #1 returns.
+		revoked.Store(true)
+		hub.signal()
+		close(releaseCheck)
+
+		select {
+		case err := <-denied:
+			if err == nil || err.Error() != "revoked_in_flight" {
+				t.Fatalf("unexpected denied error: %v", err)
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("RecheckWhileActive missed revocation committed during check snapshot")
+		}
+	})
 }

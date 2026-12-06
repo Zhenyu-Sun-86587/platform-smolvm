@@ -190,17 +190,23 @@ func (c *client) daemonObservedStatus(ctx context.Context) (daemonStatus, error)
 }
 
 func (c *client) daemonStop(ctx context.Context) (daemonStatus, error) {
-	if _, err := c.daemonCall(ctx, "stop"); err != nil && !errors.Is(err, errDaemonStopped) {
-		return daemonStatus{}, err
-	}
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	lock, err := c.lockProfile(wait, ".daemon-run.lock")
-	if err != nil {
-		return daemonStatus{}, err
+	for {
+		if _, err := c.daemonCall(wait, "stop"); err != nil && !errors.Is(err, errDaemonStopped) {
+			return daemonStatus{}, err
+		}
+		probeCtx, stopProbe := context.WithTimeout(wait, 120*time.Millisecond)
+		lock, err := c.lockProfile(probeCtx, ".daemon-run.lock")
+		stopProbe()
+		if err == nil {
+			_ = lock.Close()
+			return c.daemonObservedStatus(wait)
+		}
+		if wait.Err() != nil {
+			return daemonStatus{}, wait.Err()
+		}
 	}
-	_ = lock.Close()
-	return c.daemonObservedStatus(wait)
 }
 
 func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
@@ -264,24 +270,41 @@ func (c *client) daemonStart(ctx context.Context) (daemonStatus, error) {
 	case <-wait.Done():
 		return daemonStatus{}, wait.Err()
 	}
-	return c.daemonObservedStatus(wait)
+	status, err = c.daemonObservedStatus(wait)
+	if err != nil {
+		return daemonStatus{}, err
+	}
+	if !status.Running {
+		select {
+		case exitErr := <-exited:
+			return daemonStatus{}, fmt.Errorf("daemon exited after signaling ready: %v; try pock daemon run", exitErr)
+		default:
+			return daemonStatus{}, errors.New("daemon is not running after signaling ready; try pock daemon run")
+		}
+	}
+	return status, nil
 }
 
-func notifyDaemonReady() {
+func takeDaemonReadyPipe() *os.File {
 	raw := os.Getenv("POCK_DAEMON_READY_FD")
+	_ = os.Unsetenv("POCK_DAEMON_READY_FD")
 	if raw == "" {
-		return
+		return nil
 	}
 	fd, err := strconv.Atoi(raw)
 	if err != nil || fd < 3 {
+		return nil
+	}
+	syscall.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), "daemon-ready")
+}
+
+func notifyDaemonReady(readyPipe *os.File) {
+	if readyPipe == nil {
 		return
 	}
-	file := os.NewFile(uintptr(fd), "daemon-ready")
-	if file == nil {
-		return
-	}
-	_, _ = file.Write([]byte("1"))
-	_ = file.Close()
+	_, _ = readyPipe.Write([]byte("1"))
+	_ = readyPipe.Close()
 }
 
 func localClientProcessEnv() []string {
@@ -382,6 +405,10 @@ func (d *daemonRuntime) update(change func(*daemonStatus)) {
 }
 
 func (c *client) runDaemon(parent context.Context) error {
+	readyPipe := takeDaemonReadyPipe()
+	if readyPipe != nil {
+		defer readyPipe.Close()
+	}
 	lockCtx, unlock := context.WithTimeout(parent, time.Second)
 	lock, err := c.lockProfile(lockCtx, ".daemon-run.lock")
 	unlock()
@@ -425,7 +452,7 @@ func (c *client) runDaemon(parent context.Context) error {
 	defer supervisor.stop()
 	onStop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer onStop()
-	notifyDaemonReady()
+	notifyDaemonReady(readyPipe)
 	for {
 		conn, err := listener.AcceptUnix()
 		if ctx.Err() != nil {

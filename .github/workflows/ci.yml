@@ -24,24 +24,31 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - id: filter
         shell: bash
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
-            changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+            changed=$(git diff --name-only "$base...$head" 2>/dev/null || git ls-files)
           else
-            changed=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git ls-files)
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+              changed=$(git ls-files)
+            else
+              changed=$(git diff --name-only "$before..${{ github.sha }}" 2>/dev/null || git ls-files)
+            fi
           fi
           match() { grep -Eq "$1" <<<"$changed" && echo true || echo false; }
           {
-            echo "go=$(match '^(cmd|internal|guest|migrations|go\.(mod|sum)|client_installer\.go)')"
-            echo "web=$(match '^web/')"
-            echo "sdk_ts=$(match '^sdk/typescript/')"
-            echo "sdk_py=$(match '^sdk/python/')"
-            echo "macos=$(match '^packaging/macos/')"
+            echo "go=$(match '^(\.github/workflows/ci\.yml|cmd/|internal/|guest/|migrations/|go\.(mod|sum)$|client_installer\.go$|install-client\.sh$|web/handler\.go$|web/dist/|packaging/install/selfhost/)')"
+            echo "web=$(match '^(\.github/workflows/ci\.yml|web/|cmd/|internal/|go\.(mod|sum)$|LICENSE$)')"
+            echo "sdk_ts=$(match '^(\.github/workflows/ci\.yml|sdk/typescript/)')"
+            echo "sdk_py=$(match '^(\.github/workflows/ci\.yml|sdk/python/)')"
+            echo "macos=$(match '^(\.github/workflows/ci\.yml|packaging/macos/|cmd/sandboxctl/|internal/|go\.(mod|sum)$|web/public/)')"
           } >> "$GITHUB_OUTPUT"
 
   go-race:
@@ -78,8 +85,30 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-      - name: Verify embedded web/dist is synced
-        run: git diff --exit-code -- web/dist/index.html
+      - name: Verify embedded web/dist and console-source.tar.gz are synced
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- web/dist/index.html
+          python3 - <<'PY'
+          import hashlib, subprocess, tarfile, io
+          def archive_hashes(blob: bytes) -> dict[str, str]:
+              out = {}
+              with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+                  for m in tf.getmembers():
+                      if m.isfile():
+                          f = tf.extractfile(m)
+                          out[m.name] = hashlib.sha256(f.read()).hexdigest() if f else ""
+              return out
+          committed = subprocess.check_output(["git", "show", "HEAD:web/dist/assets/console-source.tar.gz"])
+          with open("web/dist/assets/console-source.tar.gz", "rb") as fh:
+              rebuilt = fh.read()
+          c_map, r_map = archive_hashes(committed), archive_hashes(rebuilt)
+          if c_map != r_map:
+              added = sorted(set(r_map) - set(c_map))
+              removed = sorted(set(c_map) - set(r_map))
+              changed = sorted(k for k in set(c_map) & set(r_map) if c_map[k] != r_map[k])
+              raise SystemExit(f"console-source.tar.gz out of sync: added={added[:10]} removed={removed[:10]} changed={changed[:10]}")
+          PY
 
   sdk-ts:
     needs: changes
@@ -116,7 +145,9 @@ jobs:
         with:
           python-version: '3.12'
       - working-directory: sdk/python
-        run: python3 -m unittest discover -s tests -v
+        run: |
+          python3 -m pip install --disable-pip-version-check -e ".[tunnel]"
+          python3 -m unittest discover -s tests -v
 
   macos-menu:
     needs: changes

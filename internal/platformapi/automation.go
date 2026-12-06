@@ -314,6 +314,7 @@ func (s *Server) stopAutomationWithAdmission(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return err
 	}
+	s.DB.Notify("events")
 	var receipt automation.Job
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		return err

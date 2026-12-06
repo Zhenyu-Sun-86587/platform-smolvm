@@ -193,9 +193,13 @@ func (s *Server) rawIngressRoutes() {
 					return err
 				}
 			}
-			return s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+			err = s.mutate(w, r, p, req, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 				return s.mutateRawMapping(ctx, tx, mid, guest, flags, expected, r.Method == http.MethodDelete)
 			})
+			if err == nil {
+				s.notifyRawIngress()
+			}
+			return err
 		})
 	}
 }

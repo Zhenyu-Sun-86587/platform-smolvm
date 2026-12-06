@@ -212,7 +212,8 @@ func (s *Store) Commit(ctx context.Context, tx *sql.Tx) error {
 	s.signal("events")
 	for _, ev := range events {
 		s.signal(ev.MachineID)
-		if ev.Type == "auth" || ev.Name == "machine.visibility_changed" {
+		if ev.Type == "auth" || ev.Type == "service" || ev.Type == "maintenance" ||
+			ev.Name == "machine.visibility_changed" || ev.Name == "machine.deleted" {
 			s.signal("authorization")
 		}
 		if ev.Type == "maintenance" {

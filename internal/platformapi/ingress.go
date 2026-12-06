@@ -164,7 +164,7 @@ func (s *Server) machineIngressRoutes() {
 		default:
 			return registry.ErrInvalid
 		}
-		return s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		err = s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			if err := liveIngressMachine(ctx, tx, mid); err != nil {
 				return registry.MutationResult{}, err
 			}
@@ -208,6 +208,10 @@ func (s *Server) machineIngressRoutes() {
 			}
 			return registry.MutationResult{Response: lifecycle.JSON(updated)}, nil
 		})
+		if err == nil {
+			s.DB.Notify("authorization")
+		}
+		return err
 	})
 	s.defaultPreviewRoute()
 	s.rawIngressRoutes()

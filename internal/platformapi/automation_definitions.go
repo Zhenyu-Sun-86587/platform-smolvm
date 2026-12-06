@@ -117,6 +117,7 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, p auth
 	if err != nil {
 		return err
 	}
+	s.DB.Notify("events")
 	var receipt automation.Job
 	if err := json.Unmarshal(raw, &receipt); err != nil {
 		return err
@@ -178,6 +179,7 @@ func (s *Server) toggleAutomation(w http.ResponseWriter, r *http.Request, p auth
 	if err != nil {
 		return err
 	}
+	s.DB.Notify("events")
 	var job automation.Job
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err

@@ -562,7 +562,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) bool {
 	})
 
 	resolver := s.domainResolver()
-	s.checkOrganizationDomains(ctx, resolver)
+	hasOrgDomains := s.checkOrganizationDomains(ctx, resolver)
 	for _, d := range desired {
 		if ctx.Err() != nil {
 			return true
@@ -574,7 +574,7 @@ func (s *Server) reconcileDomainsOnce(ctx context.Context) bool {
 		}
 		s.reconcileDomain(ctx, resolver, d, time.Now())
 	}
-	return len(desired) > 0
+	return len(desired) > 0 || hasOrgDomains
 }
 
 func domainCertificateCurrent(cert *tls.Certificate, now time.Time) bool {

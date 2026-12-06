@@ -135,6 +135,7 @@ func (s *Server) StartTCP(ctx context.Context) {
 	}()
 	slots := make(chan struct{}, 128)
 	for {
+		changed, release := s.DB.Watch("events")
 		retrySoon := false
 		rows, err := s.DB.ReadDB().QueryContext(ctx, "SELECT "+serviceCols+" FROM services WHERE kind='tcp-mtls' AND enabled=1 AND public_port IS NOT NULL")
 		if err != nil {
@@ -204,11 +205,15 @@ func (s *Server) StartTCP(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			release()
 			return
 		case <-s.privateTCPWake:
 			timer.Stop()
+		case <-changed:
+			timer.Stop()
 		case <-timer.C:
 		}
+		release()
 	}
 }
 func (s *Server) certPrincipal(ctx context.Context, der []byte, v service) (auth.Principal, error) {

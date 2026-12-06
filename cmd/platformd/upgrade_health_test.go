@@ -78,3 +78,50 @@ func TestUpgradeAwaitEventDrivenRemovalAndCancel(t *testing.T) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
+
+func TestUpgradeAwaitReattachesAcrossDirectoryReplacement(t *testing.T) {
+	parent := t.TempDir()
+	cfgDir := filepath.Join(parent, "cfg")
+	if err := os.Mkdir(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(cfgDir, "platform.yaml.upgrade-pending")
+	if err := os.WriteFile(marker, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := newUpgradeHealth(marker, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.await(t.Context(), nil) }()
+	time.Sleep(25 * time.Millisecond)
+
+	// Simulate an atomic config directory replacement where the new directory
+	// still carries the pending marker, then remove the marker in the new inode.
+	replacement := filepath.Join(parent, "cfg-new")
+	if err := os.Mkdir(replacement, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(replacement, "platform.yaml.upgrade-pending"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfgDir, filepath.Join(parent, "cfg-old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("await returned error after directory swap: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("await stayed stuck after config directory replacement and marker removal")
+	}
+}

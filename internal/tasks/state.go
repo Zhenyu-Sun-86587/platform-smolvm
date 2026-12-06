@@ -152,35 +152,38 @@ func (m *manager) cancel(r Request, index taskIndex, t Task) (Response, error) {
 	} else {
 		intent = existing
 	}
-	if err := m.driveCancel(t, intent); err != nil {
+	m.wakeCancellations()
+	if _, err := m.driveCancel(t, intent); err != nil {
 		return Response{Task: &t}, err
 	}
-	m.wakeCancellations()
 	t, err := m.inspect(*m.binding, index)
 	return Response{Task: &t}, err
 }
 
-func (m *manager) driveCancel(t Task, intent cancelIntent) error {
-	if t.Terminal() || time.Now().Before(intent.KillAt) {
-		return nil
+func (m *manager) driveCancel(t Task, intent cancelIntent) (bool, error) {
+	if t.Terminal() {
+		return false, nil
+	}
+	if time.Now().Before(intent.KillAt) {
+		return true, nil
 	}
 	if t.Runner == nil {
-		return errors.New("cancellation cannot verify payload cgroup")
+		return true, errors.New("cancellation cannot verify payload cgroup")
 	}
 	if err := verifyCgroup(m.root, t.RunID, m.boot, *t.Runner); err != nil {
 		if terminal, readErr := m.readResult(taskIndex{RunID: t.RunID}); readErr == nil && terminal != nil {
-			return nil
+			return false, nil
 		}
-		return err
+		return true, err
 	}
 	state, err := readCgroup(t.Runner.Cgroup)
 	if err != nil {
-		return err
+		return true, err
 	}
 	if state.populated {
-		return killCgroup(t.Runner.Cgroup)
+		return true, killCgroup(t.Runner.Cgroup)
 	}
-	return nil
+	return false, nil
 }
 
 func (m *manager) reconcile(ctx context.Context) {
@@ -258,10 +261,19 @@ func (m *manager) advanceCancellations() (time.Time, error) {
 		}
 		if err == nil {
 			if !now.Before(intent.KillAt) {
-				var task Task
+				var (
+					task         Task
+					stillPending bool
+				)
 				task, err = m.inspect(*m.binding, index)
 				if err == nil {
-					err = m.driveCancel(task, intent)
+					stillPending, err = m.driveCancel(task, intent)
+				}
+				if err == nil && stillPending {
+					retry := now.Add(100 * time.Millisecond)
+					if nextKill.IsZero() || retry.Before(nextKill) {
+						nextKill = retry
+					}
 				}
 			} else if nextKill.IsZero() || intent.KillAt.Before(nextKill) {
 				nextKill = intent.KillAt

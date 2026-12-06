@@ -58,11 +58,12 @@ func (s *Server) superviseGuestRelays(ctx context.Context, routes map[rt.BundleR
 			_ = server.Close()
 		}
 	}()
-	reconcile := func() {
+	reconcile := func() bool {
 		machines, err := s.DB.ListMachines(ctx)
 		if err != nil {
-			return
+			return true
 		}
+		retrySoon := false
 		needed := make(map[guestRelayID]bool)
 		for _, m := range machines {
 			b := m.CurrentBinding
@@ -81,6 +82,7 @@ func (s *Server) superviseGuestRelays(ctx context.Context, routes map[rt.BundleR
 					listener, err := guesttransport.Listen(ctx, path)
 					if err != nil {
 						slog.Warn("Guest relay listener unavailable", "machine_id", m.ID, "error", err)
+						retrySoon = true
 						continue
 					}
 					active[id] = runGuestRelay(s.GuestRelay(route.WorkerSocket, *b), listener)
@@ -103,11 +105,23 @@ func (s *Server) superviseGuestRelays(ctx context.Context, routes map[rt.BundleR
 				delete(active, id)
 			}
 		}
+		return retrySoon
 	}
+	var retryBackoff time.Duration
 	for {
 		changed, release := s.DB.Watch("events")
-		reconcile()
-		timer := time.NewTimer(30 * time.Second)
+		wait := 30 * time.Second
+		if reconcile() {
+			if retryBackoff == 0 {
+				retryBackoff = time.Second
+			} else {
+				retryBackoff = min(5*time.Second, retryBackoff*2)
+			}
+			wait = retryBackoff
+		} else {
+			retryBackoff = 0
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -115,6 +129,7 @@ func (s *Server) superviseGuestRelays(ctx context.Context, routes map[rt.BundleR
 			return
 		case <-changed:
 			timer.Stop()
+			retryBackoff = 0
 		case <-timer.C:
 		}
 		release()

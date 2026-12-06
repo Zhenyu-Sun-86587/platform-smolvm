@@ -81,9 +81,17 @@ func signalWake(ch chan struct{}) {
 	}
 }
 
-func (s *Server) notifyPrivateTCP()    { signalWake(s.privateTCPWake) }
-func (s *Server) notifyRawIngress()    { signalWake(s.rawIngressWake) }
-func (s *Server) notifyVPN()           { signalWake(s.vpnWake); signalWake(s.privateTCPWake); signalWake(s.rawIngressWake) }
+func (s *Server) notifyPrivateTCP() { signalWake(s.privateTCPWake) }
+func (s *Server) notifyRawIngress() {
+	signalWake(s.rawIngressWake)
+	s.DB.Notify("authorization")
+}
+func (s *Server) notifyVPN() {
+	signalWake(s.vpnWake)
+	signalWake(s.privateTCPWake)
+	signalWake(s.rawIngressWake)
+	s.DB.Notify("authorization", "events")
+}
 func (s *Server) notifyAgentSessions() { signalWake(s.agentSessionsWake) }
 
 func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Server {

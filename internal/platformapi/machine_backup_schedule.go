@@ -68,7 +68,7 @@ func (s *Server) machineBackupScheduleRoutes() {
 		if err != nil {
 			return err
 		}
-		return s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		err = s.mutate(w, r, p, v, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			if err := requireBackupScheduleMachine(ctx, tx, machine); err != nil {
 				return registry.MutationResult{}, err
 			}
@@ -83,6 +83,10 @@ func (s *Server) machineBackupScheduleRoutes() {
 				next_at=excluded.next_at RETURNING revision`, machine, v.IntervalSeconds, v.Cron, v.RetentionSeconds, due.UnixMilli()).Scan(&nextRevision)
 			return registry.MutationResult{Response: lifecycle.JSON(backups.MachineSchedule{MachineScheduleSpec: v, Enabled: true, Revision: nextRevision, NextAt: &due})}, err
 		})
+		if err == nil {
+			s.DB.Notify("events")
+		}
+		return err
 	})
 	s.route("DELETE "+path, func(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
 		machine := r.PathValue("machine")
@@ -93,7 +97,7 @@ func (s *Server) machineBackupScheduleRoutes() {
 		if err := decode(r, &body); err != nil {
 			return err
 		}
-		return s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
+		err := s.mutate(w, r, p, body, func(ctx context.Context, tx *sql.Tx) (registry.MutationResult, error) {
 			if err := requireBackupScheduleMachine(ctx, tx, machine); err != nil {
 				return registry.MutationResult{}, err
 			}
@@ -103,6 +107,10 @@ func (s *Server) machineBackupScheduleRoutes() {
 			_, err := tx.ExecContext(ctx, "DELETE FROM machine_backup_schedules WHERE machine_id=?", machine)
 			return registry.MutationResult{Response: lifecycle.JSON(backups.MachineSchedule{})}, err
 		})
+		if err == nil {
+			s.DB.Notify("events")
+		}
+		return err
 	})
 }
 
