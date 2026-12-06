@@ -27,7 +27,25 @@ type relayEntry struct {
 type guestRelays struct {
 	mu        sync.Mutex
 	listeners map[string]*relayEntry
+	wake      chan struct{}
 	closed    bool
+}
+
+func (s *guestRelays) wakeChanLocked() chan struct{} {
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	return s.wake
+}
+
+func (s *guestRelays) signalLocked() {
+	if s.wake == nil {
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *guestRelays) acquire(ctx context.Context, path string, scope rt.GuestRelayScope) (*relayEntry, error) {
@@ -44,6 +62,7 @@ func (s *guestRelays) acquire(ctx context.Context, path string, scope rt.GuestRe
 	if entry := s.listeners[path]; entry != nil {
 		if entry.scope == scope {
 			entry.until = now.Add(guestRelayLease)
+			s.signalLocked()
 			return entry, nil
 		}
 		if entry.scope.Execution == scope.Execution {
@@ -61,24 +80,52 @@ func (s *guestRelays) acquire(ctx context.Context, path string, scope rt.GuestRe
 	}
 	entry := &relayEntry{scope: scope, listener: listener, until: now.Add(guestRelayLease)}
 	s.listeners[path] = entry
+	s.signalLocked()
 	return entry, nil
 }
 
-func (s *guestRelays) expire(now time.Time) {
+func (s *guestRelays) expire(now time.Time) time.Time {
+	var earliest time.Time
 	for path, entry := range s.listeners {
 		if !now.Before(entry.until) {
 			_ = entry.listener.Close()
 			delete(s.listeners, path)
+			continue
+		}
+		if earliest.IsZero() || entry.until.Before(earliest) {
+			earliest = entry.until
 		}
 	}
+	return earliest
 }
 
 // RunGuestRelays retires local listeners which this controller no longer
 // requests. Active relays retain their own socket and execution checks.
 func (s *Server) RunGuestRelays(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	s.relays.mu.Lock()
+	wake := s.relays.wakeChanLocked()
+	s.relays.mu.Unlock()
+	var (
+		timer   *time.Timer
+		timerCh <-chan time.Time
+	)
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+			timerCh = nil
+		}
+	}
+	defer stopTimer()
 	for {
+		stopTimer()
+		s.relays.mu.Lock()
+		nextExpiry := s.relays.expire(time.Now())
+		s.relays.mu.Unlock()
+		if !nextExpiry.IsZero() {
+			timer = time.NewTimer(max(time.Millisecond, time.Until(nextExpiry)))
+			timerCh = timer.C
+		}
 		select {
 		case <-ctx.Done():
 			s.relays.mu.Lock()
@@ -89,10 +136,8 @@ func (s *Server) RunGuestRelays(ctx context.Context) {
 			}
 			s.relays.mu.Unlock()
 			return
-		case now := <-ticker.C:
-			s.relays.mu.Lock()
-			s.relays.expire(now)
-			s.relays.mu.Unlock()
+		case <-wake:
+		case <-timerCh:
 		}
 	}
 }

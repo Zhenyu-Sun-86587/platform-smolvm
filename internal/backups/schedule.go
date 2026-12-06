@@ -19,10 +19,9 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 	if len(cfg.Backups) == 0 && len(machine) == 0 {
 		return
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	var nextRetention time.Time
 	for {
+		changed, release := db.Watch("events")
 		now := time.Now().UTC()
 		checkRetention := !now.Before(nextRetention)
 		if checkRetention {
@@ -35,18 +34,37 @@ func Run(ctx context.Context, db *registry.Store, cfg config.Config, configPath 
 		}
 		for _, policy := range cfg.Backups {
 			if ctx.Err() != nil {
+				release()
 				return
 			}
 			if err := runPolicy(ctx, db, cfg, configPath, policy, checkRetention); err != nil && ctx.Err() == nil {
 				slog.Warn("backup policy awaits reconciliation", "policy_id", policy.ID, "error", err)
 			}
 		}
+		wait := 30 * time.Second
+		if len(cfg.Backups) > 0 || hasMachineBackupSchedules(ctx, db) {
+			wait = time.Second
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			release()
 			return
-		case <-tick.C:
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
 		}
+		release()
 	}
+}
+
+func hasMachineBackupSchedules(ctx context.Context, db *registry.Store) bool {
+	var present bool
+	if err := db.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM machine_backup_schedules)").Scan(&present); err != nil {
+		return true
+	}
+	return present
 }
 
 func runPolicy(ctx context.Context, db *registry.Store, cfg config.Config, configPath string, policy config.BackupPolicy, checkRetention bool) error {
