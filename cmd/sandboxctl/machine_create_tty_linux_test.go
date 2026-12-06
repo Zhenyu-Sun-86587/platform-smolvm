@@ -123,8 +123,6 @@ func TestInteractiveCreateTTY(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v1/templates":
 					fmt.Fprint(w, `{"items":[{"template_id":"t_system","name":"Debian","version":6,"spec":{"boot_mode":"system"}},{"template_id":"t_base","name":"Alpine"}]}`)
-				case "GET /v1/system/settings":
-					fmt.Fprint(w, `{"default_boot_mode":"system"}`)
 				case "GET /v1/runtime-profiles":
 					fmt.Fprint(w, `{"items":[{"runtime_instance_id":"deep","capabilities":{"boot.system":{"supported":true}}}]}`)
 				case "GET /v1/ssh-endpoints":
@@ -158,7 +156,7 @@ func TestInteractiveCreateTTY(t *testing.T) {
 					}
 					fmt.Fprint(w, done)
 				case "GET /v1/control":
-					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
+					fmt.Fprint(w, `{"control_epoch":"epoch","default_boot_mode":"system"}`)
 				case "GET /v1/machines/m_new":
 					fmt.Fprint(w, `{"machine_id":"m_new","power_state":"running","guest_management_status":"ready","resources":{"cpu_count":1,"memory_mib":512},"capabilities":{"access.managed_ssh":{"status":"supported","constraints":{"manage_allowed":true}}}}`)
 				case "GET /v1/machines/m_new/ssh-tunnel":

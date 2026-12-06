@@ -14,7 +14,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 )
 
-func TestTaskEnvironmentSecretSurvivesLegacyReplayAndDetectsTampering(t *testing.T) {
+func TestTaskEnvironmentSecretRejectsLegacyPlaintextAndDetectsTampering(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.StateDir = t.TempDir()
 	server := &Server{Engine: &lifecycle.Engine{Config: cfg}}
@@ -29,28 +29,27 @@ func TestTaskEnvironmentSecretSurvivesLegacyReplayAndDetectsTampering(t *testing
 		t.Fatal(err)
 	}
 	request := json.RawMessage(`{"env_digest":"` + legacyID + `"}`)
-	decoded, err := server.loadTask(request)
-	if err != nil || decoded.Env["TOKEN"] != "historical-fixture-value" {
-		t.Fatal(decoded.Env, err)
+	if _, err := server.loadTask(request); err == nil {
+		t.Fatal("legacy plaintext task environment was unexpectedly accepted")
 	}
-	id, err := server.storeEnv(decoded.Env)
-	if err != nil || id != legacyID {
-		t.Fatalf("legacy replay changed its operation reference: %s %v", id, err)
+	id, err := server.storeEnv(map[string]string{"TOKEN": "sealed-fixture-value"})
+	if err != nil {
+		t.Fatal(err)
 	}
 	path := filepath.Join(secrets, "task-env-v1", id)
 	sealed, err := os.ReadFile(path)
-	if err != nil || bytes.Contains(sealed, []byte("historical-fixture-value")) {
+	if err != nil || bytes.Contains(sealed, []byte("sealed-fixture-value")) {
 		t.Fatal("new environment material was not encrypted", err)
 	}
-	decoded, err = server.loadTask(request)
-	if err != nil || decoded.Env["TOKEN"] != "historical-fixture-value" {
+	decoded, err := server.loadTask(json.RawMessage(`{"env_digest":"` + id + `"}`))
+	if err != nil || decoded.Env["TOKEN"] != "sealed-fixture-value" {
 		t.Fatal(decoded.Env, err)
 	}
 	sealed[len(sealed)-1] ^= 1
 	if err := os.WriteFile(path, sealed, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := server.loadTask(request); err == nil {
+	if _, err := server.loadTask(json.RawMessage(`{"env_digest":"` + id + `"}`)); err == nil {
 		t.Fatal("tampered encrypted environment was accepted")
 	}
 	fresh, err := server.storeEnv(map[string]string{"TOKEN": "new-fixture-value"})

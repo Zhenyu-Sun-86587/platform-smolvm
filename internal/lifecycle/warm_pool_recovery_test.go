@@ -38,6 +38,40 @@ func (w *orgWarmWorker) ApplyMachineNetworkMembership(_ context.Context, request
 	return requested.Membership, nil
 }
 
+type unpublishedWarmWorker struct {
+	*warmDrainTestWorker
+	evidenceMode string
+}
+
+func (*unpublishedWarmWorker) SubmitFork(context.Context, rt.ForkSubmission) (rt.OperationReceipt, error) {
+	panic("reconciliation submitted a second Fork")
+}
+
+func (w *unpublishedWarmWorker) QueryOperation(ctx context.Context, id string) (rt.OperationReceipt, error) {
+	r, err := w.warmDrainTestWorker.QueryOperation(ctx, id)
+	if err != nil || r.Fork == nil || w.binding.IncarnationID == nil || w.evidenceMode == "empty_page" || w.evidenceMode == "tampered_identity" {
+		return r, err
+	}
+	ref := rt.ExecutionRef{InstanceID: w.binding.InstanceID, IncarnationID: *w.binding.IncarnationID, ExecutionEpoch: w.binding.ExecutionEpoch}
+	inv, err := w.NativeInventory(ctx, ref)
+	inv.Execution.PID, inv.Execution.PIDStartTime, inv.Execution.HostBootID = 41, 7, "boot"
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal([]byte(`[{"virtio_type":2,"block":{"capacity_bytes":4096,"managed_attachment":{
+		"attachment_id":"a","device_id":"root","role":"root","volume_id":"child-root","generation_id":"g",
+		"writable_head_id":"head","grant_id":"writer","execution_epoch":1}}}]`), &inv.Inventory.Devices); err != nil {
+		return r, err
+	}
+	attestation := rt.LaunchObservation{NativeInventory: inv}
+	if w.evidenceMode == "valid" {
+		attestation.GuestIdentity = &rt.GuestIdentity{MachineID: strings.Repeat("2", 32), Hostname: "private",
+			SourceVolumeID: "golden-root", SourceHead: "golden-old", NextSourceHead: "golden-next"}
+	}
+	r.ChildReady = []rt.ForkChildWitness{{OperationID: w.launch.OperationID, Observation: attestation}}
+	return r, nil
+}
+
 func TestWarmAcceptTransfersOnlyOneExactPrivateExecution(t *testing.T) {
 	ctx := t.Context()
 	engine, source, owner := nativeForkFixture(t, ctx)

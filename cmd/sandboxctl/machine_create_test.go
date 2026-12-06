@@ -40,11 +40,6 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 					} else {
 						fmt.Fprint(w, templates)
 					}
-				case "GET /v1/system/settings":
-					if tc.preference == "" {
-						t.Error("unnecessary settings request")
-					}
-					fmt.Fprintf(w, `{"default_boot_mode":%q}`, tc.preference)
 				case "GET /v1/runtime-profiles":
 					if tc.profiles == "" {
 						t.Error("unnecessary placement discovery")
@@ -55,7 +50,11 @@ func TestCreateSelectsTemplateAndSystemPlacement(t *testing.T) {
 						fmt.Fprint(w, tc.profiles)
 					}
 				case "GET /v1/control":
-					fmt.Fprint(w, `{"control_epoch":"epoch"}`)
+					if tc.preference != "" {
+						fmt.Fprintf(w, `{"control_epoch":"epoch","default_boot_mode":%q}`, tc.preference)
+					} else {
+						fmt.Fprint(w, `{"control_epoch":"epoch"}`)
+					}
 				case "POST /v1/machines":
 					var body map[string]any
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
