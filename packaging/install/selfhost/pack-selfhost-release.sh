@@ -3,10 +3,10 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: pack-selfhost-release.sh --tag TAG --artifacts-dir DIR --out-dir DIR [--reuse-manifest FILE] [--monolith]"
+    echo "Usage: pack-selfhost-release.sh --tag TAG --artifacts-dir DIR --out-dir DIR [--reuse-manifest FILE] [--monolith] [--allow-unqualified]"
 }
 
-tag= artifacts= out= reuse= monolith=false
+tag= artifacts= out= reuse= monolith=false allow_unqualified=false
 while (( $# > 0 )); do
     case "$1" in
         --tag) tag=${2:?}; shift 2 ;;
@@ -14,6 +14,7 @@ while (( $# > 0 )); do
         --out-dir) out=${2:?}; shift 2 ;;
         --reuse-manifest) reuse=${2:?}; shift 2 ;;
         --monolith) monolith=true; shift ;;
+        --allow-unqualified) allow_unqualified=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -21,6 +22,11 @@ done
 export LC_ALL=C
 [[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && -d $artifacts && -n $out ]] || { usage >&2; exit 2; }
 [[ -x $artifacts/deepfork-deploy ]] || { echo "Stage the executable deepfork-deploy in $artifacts" >&2; exit 1; }
+qualification=$artifacts/selfhost-qualification.json
+if [[ ! -f $qualification ]] && ! "$allow_unqualified"; then
+    echo "Missing self-host capability evidence; run measure-selfhost.py against the final release artifacts first." >&2
+    exit 1
+fi
 
 vmm_exports=$(nm -D --defined-only --format=posix "$artifacts/libkrun.so" | cut -d' ' -f1)
 for symbol in krun_set_hugepage_2mb krun_set_trusted_memory_merge krun_import_worker_kernel_cow_anchor_pmd_v1; do
@@ -57,6 +63,10 @@ if [[ -f $artifacts/guest/system-debian.ext4 ]]; then
     chmod 644 "$tree/guest/system-debian.tar.gz"
 else
     install -m644 "$artifacts/guest/system-debian.tar.gz" "$tree/guest/"
+fi
+if [[ -f $qualification ]]; then
+    install -m644 "$qualification" "$tree/selfhost-qualification.json"
+    python3 -B "$scripts/measure-selfhost.py" --artifacts-dir "$tree" --check "$tree/selfhost-qualification.json"
 fi
 
 python3 "$scripts/pack-selfhost-layers.py" "$tag" "$tree" "$stage/assets" "$reuse"

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"sandbox-platform/internal/runtime/customsmolvm"
 )
 
 const releasePrefix = "/" + DefaultRepo + "/releases/download/"
@@ -122,6 +124,9 @@ func (f *releaseFixture) publish(tag string, previous *releaseManifest) releaseM
 		l := releaseLayer{ReleaseTag: tag, Files: map[string]string{}}
 		var entries []tarEntry
 		for _, p := range paths {
+			if p == customsmolvm.SelfHostQualificationFile {
+				continue
+			}
 			body := p
 			if name == "platform" {
 				body += tag
@@ -515,7 +520,7 @@ func TestPackagedLayersInstallAcrossTags(t *testing.T) {
 	for _, paths := range layerPaths {
 		for _, p := range paths {
 			switch p {
-			case "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", composioArchive:
+			case "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", composioArchive, customsmolvm.SelfHostQualificationFile:
 				continue // the packer supplies the bootstrap and accepts omitted optional tools
 			}
 			putFile(t, filepath.Join(art, p), []byte("packaged "+p))
@@ -553,8 +558,39 @@ void krun_import_worker_kernel_cow_anchor_pmd_v1(void) {}
 			t.Fatalf("pack %s: %v\n%s", tag, err, out)
 		}
 	}
-	pack("v1")
+	pack("v1", "--allow-unqualified")
+	// Use a synthetic report to test the transport and install selection, not
+	// to certify the fixture's dummy binaries. Its hashes come from the staging
+	// format that the real KVM producer also builds.
+	bundle := filepath.Join(t.TempDir(), "runtime")
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", "../../packaging/install/selfhost/selfhost_helper.py",
+		"build-bundle", "--artifacts-dir", art, "--bundle-dir", bundle)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build bundle: %v\n%s", err, out)
+	}
+	id, err := manifestIdentity(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := customsmolvm.SelfHostQualificationFile
+	rootArchive := binaryInfo(filepath.Join(art, rootfsArchive))
+	disk := "sha256:" + hashBytes([]byte("the measured disk"))
+	q := customsmolvm.SelfHostQualification{Schema: "SelfHostQualification/1", BundleDigest: id.Digest,
+		WorkerDigest:   "sha256:" + binaryInfo(filepath.Join(art, "runtime/smolvm-resourced")),
+		PlatformDigest: "sha256:" + binaryInfo(filepath.Join(art, "platformd")), RootArchive: "sha256:" + rootArchive,
+		RootDisk: disk, Checks: map[string]string{"system-lifecycle": disk}}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(art, name), raw)
 	pack("v2", "--reuse-manifest", f.asset("v1", manifestName("v1")))
+	putFile(t, filepath.Join(art, rootfsArchive), []byte("unmeasured replacement archive"))
+	cmd = exec.CommandContext(t.Context(), "../../packaging/install/selfhost/pack-selfhost-release.sh",
+		"--tag", "bad", "--artifacts-dir", art, "--out-dir", f.asset("bad", ""), "--allow-unqualified")
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "different runtime, platformd or System archive") {
+		t.Fatalf("pack with mismatched archive: %v\n%s", err, out)
+	}
 	m, err := parseManifest(f.asset("v2", manifestName("v2")), "v2")
 	if err != nil {
 		t.Fatal(err)
@@ -568,6 +604,28 @@ void krun_import_worker_kernel_cow_anchor_pmd_v1(void) {}
 	layers := []string{"platform", "worker", "vmm-firmware", "rootfs"}
 	f.checkDownloads(*m, true, layers...)
 	f.verifyFiles(*m, layers...)
+	lib := t.TempDir()
+	for _, tc := range []struct {
+		label, stamp, digest, override string
+		want                           bool
+	}{
+		{"matching imported template", rootArchive, disk, "", true},
+		{"old or modified disk", rootArchive, "sha256:" + rootArchive, "", false},
+		{"retained custom template", "custom", disk, "", false},
+		{"explicit custom image", rootArchive, disk, "/tmp/custom.ext4", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			f.o.SystemImage = tc.override
+			putFile(t, filepath.Join(f.o.Etc, "templates.json"), []byte(fmt.Sprintf(`[{"_selfhost_rootfs":%q,"image_digest":%q}]`, tc.stamp, tc.digest)))
+			if err := f.installQualification(lib, bundle); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(lib, name))
+			if tc.want && (!bytes.Equal(got, raw) || err != nil) || !tc.want && !os.IsNotExist(err) {
+				t.Fatalf("installed report %s, err %v, expected present %v", got, err, tc.want)
+			}
+		})
+	}
 	if err := f.installComposio(); err != nil {
 		t.Fatal(err)
 	}

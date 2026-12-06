@@ -189,7 +189,9 @@ void krun_set_trusted_memory_merge(void) {}
 void krun_import_worker_kernel_cow_anchor_pmd_v1(void) {}
 C
 packer=$scripts/pack-selfhost-release.sh
-"$packer" --tag vtest --artifacts-dir art --out-dir release --monolith >pack-log
+if "$packer" --tag vtest --artifacts-dir art --out-dir release >pack-log 2>&1; then exit 1; fi
+grep -q 'Missing self-host capability evidence' pack-log
+"$packer" --allow-unqualified --tag vtest --artifacts-dir art --out-dir release --monolith >pack-log
 cmp "$tmp/art/kernel/$kernel_asset" "$tmp/release/$kernel_asset"
 cmp "$setup" "$tmp/release/setup.sh"
 test -s "$tmp/release/$kernel_asset.sha256"
@@ -201,14 +203,14 @@ cmp "$DEEPFORK_DEPLOY_BIN" "$release/deepfork-deploy"
 manifest=deepfork-smolvm-vtest-linux-amd64-manifest.json
 touch -d @123456789 art/guest/system-debian.ext4 art/runtime/smolvm art/platformd
 chmod 700 art/guest/system-debian.ext4 art/platformd
-(umask 077; "$packer" --tag vtest --artifacts-dir art --out-dir repeat)
+(umask 077; "$packer" --allow-unqualified --tag vtest --artifacts-dir art --out-dir repeat)
 cmp "release/$manifest" "repeat/$manifest"
 [[ ! -e repeat/deepfork-smolvm-vtest-linux-amd64.tar.gz ]]
 (cd repeat && sha256sum -c ./*.sha256)
 
-"$packer" --tag vnext --artifacts-dir art --out-dir next --reuse-manifest "release/$manifest"
+"$packer" --allow-unqualified --tag vnext --artifacts-dir art --out-dir next --reuse-manifest "release/$manifest"
 printf 'updated worker' > art/runtime/smolvm-resourced
-"$packer" --tag vthird --artifacts-dir art --out-dir third --reuse-manifest next/deepfork-smolvm-vnext-linux-amd64-manifest.json
+"$packer" --allow-unqualified --tag vthird --artifacts-dir art --out-dir third --reuse-manifest next/deepfork-smolvm-vnext-linux-amd64-manifest.json
 for out in next third; do (cd "$out" && sha256sum -c ./*.sha256); done
 python3 - "$release" <<'PY'
 import hashlib

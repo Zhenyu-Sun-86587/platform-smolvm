@@ -514,6 +514,11 @@ def fork_repeat_standby(platform, source, ref):
         incarnations.add(child_ref["incarnation_id"])
         assert platform.guest(child_ref, ["/bin/cat", memory, disk]) == b"RAMdisk"
         assert platform.app(source)["power_state"] == "standby"
+        # Retire the checked child before the next cut; the repeated source
+        # must remain parked, but large release roots need only two disk slots.
+        child_path = "machines/" + child["machine_id"]
+        platform.complete(platform.change(child_path, f"retire-child-{ordinal}", {},
+                                          platform.app(child_path), method="DELETE"))
     platform.complete(platform.change(source + "/wake", "wake-fork-source", {}, platform.app(source)))
     _, resumed = platform.context(source.removeprefix("machines/"))
     assert all(resumed[key] == ref[key] for key in ("instance_id", "incarnation_id", "execution_epoch"))
@@ -1228,6 +1233,13 @@ def packet_wake_case(platform, source_id, source_ref, binary, target_mode, *, bo
         decision = platform.app(path)["last_wake"]
         return decision and decision["authorized"] and decision["execution_epoch"] == epoch
 
+    def wait_authorized(path, ref):
+        try:
+            wait_for(lambda: authorized(path, ref["execution_epoch"]), timeout=8)
+        except TimeoutError as err:
+            events = call("QueryLifecycleEvents", ref, dict(after=0))["events"]
+            raise AssertionError((platform.app(path), events)) from err
+
     def expect_tcp(address, ref, limit=15):
         answer = send(address, limit=limit)
         if answer != b"private wake\n":
@@ -1377,7 +1389,7 @@ def packet_wake_case(platform, source_id, source_ref, binary, target_mode, *, bo
     assert status(ref) == "RUNNING" and get_binding(view)["execution_epoch"] == ref["execution_epoch"]
     events = call("QueryLifecycleEvents", ref, dict(after=0))["events"]
     assert len({event["operation_id"] for event in events if event["origin"] == "wake"}) == 1, events
-    wait_for(lambda: authorized(rule_path, ref["execution_epoch"]), timeout=8)
+    wait_authorized(rule_path, ref)
     print("Private TCP woke a real standby VMM once. Policy off, another port, and UDP left it suspended.")
 
     machine, view, ref, endpoint = target("hibernate")
@@ -1404,7 +1416,7 @@ def packet_wake_case(platform, source_id, source_ref, binary, target_mode, *, bo
     assert rebound["private_ipv4"] == address and rebound["attachment_id"] == endpoint["attachment_id"]
     events = call("QueryLifecycleEvents", awake, dict(after=0))["events"]
     assert len({event["operation_id"] for event in events if event["origin"] == "wake"}) == 1, events
-    wait_for(lambda: authorized(rule_path, awake["execution_epoch"]), timeout=8)
+    wait_authorized(rule_path, awake)
     print("A private SYN restored a durable VM at its reserved address and a new execution epoch.")
 
     source_binary = platform.place_probe(source_ref, binary)
@@ -1838,6 +1850,13 @@ def test(args, root, stack, case):
     if case in ("task-adoption", "task-adoption-delete", "task-fork-cancel-retry"):
         os.environ["SMOLVM_WORKER_VCPU_BUDGET"] = "4"
     packet_case = case.startswith("packet-")
+    # These cases retain five sparse guest roots until teardown. Admit their
+    # logical size even when testing a production image on a smaller host.
+    packet_storage_ratio = 4.0 if case in ("packet-native", "packet-fixed") else None
+    if packet_storage_ratio is not None:
+        os.environ["SMOLVM_WORKER_STORAGE_OVERSUB_RATIO"] = str(packet_storage_ratio)
+        # Only the storage budget changes; this is not a memory-pressure fixture.
+        os.environ["SMOLVM_WORKER_TIERED_PRESSURE"] = "0"
     networks = (dict(network_id="packet-net", route_domain_id="fixture-route", cidr="10.44.30.0/24"),) if packet_case or retirement else ()
     epoch_check = case == "polish-metrics-epoch"
     if epoch_check:
@@ -1851,6 +1870,11 @@ def test(args, root, stack, case):
     if case == "polish-history":
         args.platformd = args.previous_platformd
     platform.start(reopen=case == "cow-restore-reboot", keep_password_for_reboot=case == "cow-prepare-reboot")
+    configure_fixture_storage(platform, packet_storage_ratio)
+    if case == "system-lifecycle":
+        from authorized_services_kvm import system_lifecycle
+        system_lifecycle(platform, case)
+        return
     if case == "organization-machines":
         from organization_machines import organization_machine_case
         organization_machine_case(platform)
@@ -1990,7 +2014,7 @@ def main():
     parser.add_argument("--previous-platformd", type=lambda p: Path(p).resolve(strict=True),
                         help="previous release used to create a genuine historical snapshot")
     cases = ("relay", "fork", "statepoint", "hibernate", "successive-captures", "statepoint-standby", "warm-root-reattach")
-    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "organization-machines", "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
+    parser.add_argument("--case", choices=(*cases, *sorted(COW_CASES), "system-lifecycle", "organization-machines", "post-reboot", "packet-native", "packet-fixed", "packet-cut-native", "packet-cut-fixed", "packet-activity",
                         "policy", "protected-fork", "grant-rollback", "connection-recovery", "cpu-limit", "cpu-limit-historical",
                         "live-resources", "live-resources-hot", "gate-without-agent", "task-adoption", "task-adoption-delete",
                         "task-restore", "task-wake", "fork-cancel", "fork-lost-reply", "fork-repeat-standby", "task-fork-cancel-retry", "saved-wake-failure", "saved-wake-exact", "polish-files", "polish-capture", "polish-lease-fork", "polish-metrics", "polish-history", "polish-old-agent", "polish-metrics-epoch"), action="append")

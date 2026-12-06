@@ -54,7 +54,7 @@ func (r Route) Validate() error {
 type Adapter struct {
 	rt.UnsupportedOperations
 	route                 Route
-	qualification         *localQualification
+	qualification         *SelfHostQualification
 	legacyLifecycle       bool
 	measuredSystemRestore bool
 	scopedRelease         bool
@@ -116,13 +116,15 @@ func New(route Route) (*Adapter, error) {
 		if err := json.Unmarshal(raw, &manifest); err != nil {
 			return nil, err
 		}
-		a.qualification, err = loadLocalQualification(route.Bundle)
-		if err != nil {
-			return nil, err
-		}
 		a.legacyLifecycle = manifest.Contracts.Policy == 1
 		a.scopedRelease = manifest.Contracts.Scoped == 1
 		a.measuredSystemRestore = a.legacyLifecycle && manifest.Contracts.StatePoint == 1
+		if a.legacyLifecycle && filepath.Base(filepath.Dir(route.Manifest)) == "runtime" {
+			path := filepath.Join(filepath.Dir(route.Manifest), "..", "lib", SelfHostQualificationFile)
+			if q, err := ReadSelfHostQualification(path); err == nil && q.BundleDigest == route.Bundle {
+				a.qualification = &q
+			}
+		}
 		if a.scopedRelease {
 			if a.legacyLifecycle {
 				return nil, fmt.Errorf("scoped Runtime Bundle has a conflicting historical lifecycle contract")

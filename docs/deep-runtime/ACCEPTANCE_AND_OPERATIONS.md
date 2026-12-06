@@ -31,9 +31,20 @@ python3 -B tests/integration/release_paths.py -v
 
 ## Publishing and installing layered self-host releases
 
-Stage the control-plane Composio worker with `packaging/install/package-composio.sh "$workspace" "$artifacts/composio.tar.gz"`. The offline workspace supplies Node, npm and the cache for the production npm lockfile. Run `packaging/install/selfhost/pack-selfhost-release.sh --tag "$tag" --artifacts-dir "$artifacts" --out-dir "$out"` with a fresh output directory for each tag. Publish its contents as release assets. Add `--reuse-manifest "$previous_manifest"` to keep identical layers on their original release tags. Keep those assets available while a published manifest references them. Add `--monolith` when a release also needs to support deployment binaries that predate layered releases.
+Stage the final runtime, `platformd` and the final sparse ext4 archive at `guest/system-debian.tar.gz` (one member, `system-debian.ext4`). Measure those exact bytes on a dedicated Linux KVM Worker with systemd, a static C toolchain, and support for isolated mounts and network namespaces. Keep the logs with the candidate's other release evidence:
+
+```sh
+sudo python3 -B packaging/install/selfhost/measure-selfhost.py \
+  --artifacts-dir "$artifacts" --logs-dir "$qualification_logs"
+```
+
+The default runs cold stop/restart, Standby/Wake and repeated Fork, private packet wake and restore in both directions, and public volume attachment and multi-disk checkpoint/restore. For a narrower qualification, repeat `--case` with only the fixtures to run. Only successfully exercised capabilities can be published. A failed selected case does not issue a receipt. Live compute growth and Native reidentity are not certified by these cases. Do not copy receipts from a previous build. This is isolated release acceptance, not a probe of any deployed user's VM.
+
+Stage the control-plane Composio worker with `packaging/install/package-composio.sh "$workspace" "$artifacts/composio.tar.gz"`. The offline workspace supplies Node, npm and the cache for the production npm lockfile. Run `packaging/install/selfhost/pack-selfhost-release.sh --tag "$tag" --artifacts-dir "$artifacts" --out-dir "$out"` with a fresh output directory for each tag. It checks and packages `selfhost-qualification.json` with the platform layer; a missing receipt requires the explicit development-only `--allow-unqualified` option. Publish the output as release assets. Add `--reuse-manifest "$previous_manifest"` to keep identical layers on their original release tags. Keep those assets available while a published manifest references them. Add `--monolith` to additionally include the single archive.
 
 For the first upgrade from a pre-layered installation, verify the target release’s standalone `deepfork-deploy-linux-amd64` against its SHA-256 sidecar and run that executable with `upgrade --release-tag "$tag"`. The deployer checks the installed Worker and firmware files before downloading missing layers. Subsequent upgrades reuse verified archives under `/var/tmp/deepfork-selfhost-release/.layers/`. A control-plane install needs only the platform layer. A fresh Worker or all-in-one install also fetches the rootfs unless a system image is supplied.
+
+Installation and upgrade activate the receipt only for the matching Bundle and shipped template. Custom templates do not inherit it. A matching receipt can be installed even when the rootfs is already imported or the runtime services are kept running. The controller (or paired Worker) also verifies the running Worker identity when reporting capabilities. The receipt is deliberately outside `RuntimeBundle/1`, so it does not change the identity of existing saved state.
 
 ## Changing the self-host RuntimeBundle/1 digest
 

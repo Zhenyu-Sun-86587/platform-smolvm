@@ -365,7 +365,7 @@ func (e *engine) worker() error {
 func (e *engine) importImage() error {
 	o := e.o
 	if e.h.Origin != "" && exists(o.Etc+"/templates.json") && exists(o.Data+"/platform/platform.db") {
-		return nil
+		return e.installQualification(o.Install+"/lib", o.Install+"/runtime")
 	}
 	image := e.systemImage()
 	if image != "" {
@@ -378,6 +378,9 @@ func (e *engine) importImage() error {
 		if err := writeFile(o.Etc+"/templates.json", "[]\n", 0644); err != nil {
 			return err
 		}
+	}
+	if err := e.installQualification(o.Install+"/lib", o.Install+"/runtime"); err != nil {
+		return err
 	}
 	if o.Command == Worker {
 		pref := fmt.Sprintf("WORKER_IMAGE_DIGEST=%s\nWORKER_ROOT_GENERATION=selfhost-system-root\nWARM_POOL=%d\nWARM_POOL_CPU=%d\nWARM_POOL_MEM=%d\n", e.image, bit(o.Warm), o.WarmCPU, o.WarmMem)

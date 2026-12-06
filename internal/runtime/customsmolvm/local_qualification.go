@@ -2,44 +2,63 @@ package customsmolvm
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
-	"io/fs"
+	"io"
+	"os"
 	"strings"
 
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/runtime/workerclient"
 )
 
-// Self-host bundles created without managed-acceptance metadata can report
-// unknown even for operations exercised on that exact build. Qualify by the
-// content digest (including the guest kernel and libraries), never by version.
-//
-//go:embed qualifications/*.json
-var localQualifications embed.FS
+// Keep measured release metadata outside RuntimeBundle/1. Adding a receipt
+// must not change the identity of existing executions or saved state.
+const SelfHostQualificationFile = "selfhost-qualification.json"
 
-type localQualification struct {
-	WorkerDigest string            `json:"worker_executable_sha256"`
-	Capabilities map[string]string `json:"capabilities"`
+var errInvalidSelfHostQualification = errors.New("invalid self-host qualification record")
+
+type SelfHostQualification struct {
+	Schema         string            `json:"schema"`
+	BundleDigest   string            `json:"bundle_digest"`
+	WorkerDigest   string            `json:"worker_executable_sha256"`
+	PlatformDigest string            `json:"platformd_sha256"`
+	RootArchive    string            `json:"system_archive_sha256"`
+	RootDisk       string            `json:"system_disk_sha256"`
+	Checks         map[string]string `json:"checks"`
 }
 
-func loadLocalQualification(bundle string) (*localQualification, error) {
-	if !validDigest(bundle) {
-		return nil, nil
-	}
-	raw, err := localQualifications.ReadFile("qualifications/" + strings.TrimPrefix(bundle, "sha256:") + ".json")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+// A report can only enable capabilities whose named fixtures it passed.
+var selfHostChecks = map[string]map[string]string{
+	"fork-repeat-standby": {"lifecycle.standby": "managed-parked-v1", "lifecycle.standby_wake": "managed-parked-v1", "state.clone_ready": "managed-parked-v1"},
+	"system-lifecycle":    {"lifecycle.stop": rt.SystemBootProfile, "lifecycle.standby": "managed-parked-v1", "lifecycle.standby_wake": "managed-parked-v1"},
+	"volume-checkpoint":   {"storage.block_attach": "managed-block-v1", "storage.multidisk_capture": "managed-block-v1"},
+	"packet-native":       {"network.native": "managed-private-system-v1", "network.tap": "managed-private-system-v1", "network.tap_restore": "managed-private-system-v1"},
+	"packet-fixed":        {"network.fixed_internal": "managed-private-system-v1", "network.tap": "managed-private-system-v1", "network.tap_restore": "managed-private-system-v1"},
+}
+
+func ReadSelfHostQualification(path string) (SelfHostQualification, error) {
+	var q SelfHostQualification
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return q, err
 	}
-	var q localQualification
-	if err := json.Unmarshal(raw, &q); err != nil {
-		return nil, err
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return q, err
 	}
-	return &q, nil
+	if len(raw) > 4096 || json.Unmarshal(raw, &q) != nil || q.Schema != "SelfHostQualification/1" || len(q.Checks) == 0 ||
+		!validDigest(q.BundleDigest) || !validDigest(q.WorkerDigest) || !validDigest(q.PlatformDigest) ||
+		!validDigest(q.RootArchive) || !validDigest(q.RootDisk) {
+		return q, errInvalidSelfHostQualification
+	}
+	for check, digest := range q.Checks {
+		if !validDigest(digest) || selfHostChecks[check] == nil {
+			return q, errInvalidSelfHostQualification
+		}
+	}
+	return q, nil
 }
 
 func (a *Adapter) qualifyLocal(ctx context.Context, h Handshake) {
@@ -55,26 +74,32 @@ func (a *Adapter) qualifyLocal(ctx context.Context, h Handshake) {
 
 func (a *Adapter) applyLocalQualification(h Handshake, worker workerclient.Health) {
 	q := a.qualification
-	if q == nil || h.BundleDigest != a.route.Bundle || !validDigest(q.WorkerDigest) || worker.State != "ready" || worker.ExecutableDigest != q.WorkerDigest || !systemBootCapability(h).Supported {
+	if q == nil || h.BundleDigest != q.BundleDigest || q.BundleDigest != a.route.Bundle || worker.State != "ready" || worker.ExecutableDigest != q.WorkerDigest || !systemBootCapability(h).Supported {
 		return
 	}
-	for key, profile := range q.Capabilities {
-		// A qualified implementation still needs its configured network and
-		// the underlying contracts to be available on the current route.
-		if strings.HasPrefix(key, "network.") && len(a.route.PrivateNetworks) == 0 {
-			continue
+	for check := range q.Checks {
+		for key, profile := range selfHostChecks[check] {
+			a.applyQualifiedCapability(h, key, profile)
 		}
-		if key == "state.clone_ready" && !rt.VerifiedForkProfile(h.Capabilities["state.independent_fork"]) {
-			continue
-		}
-		if (key == "storage.multidisk_capture" || key == "network.tap_restore") && !statePointCapability(h, rt.VMRestore).Supported {
-			continue
-		}
-		c, advertised := h.Capabilities[key]
-		// The legacy Serve advertised stop only in per-execution inventory.
-		legacyStop := !advertised && key == "lifecycle.stop" && a.NativeStopContract()
-		if legacyStop || c.Status == "unknown" && c.ReasonCode == "CAPABILITY_NOT_VERIFIED" {
-			h.Capabilities[key] = rt.Capability{Status: "supported", Supported: true, VerifiedProfile: profile, ContractVersion: 1}
-		}
+	}
+}
+
+func (a *Adapter) applyQualifiedCapability(h Handshake, key, profile string) {
+	// A qualified implementation still needs its configured network and
+	// the underlying contracts to be available on the current route.
+	if strings.HasPrefix(key, "network.") && len(a.route.PrivateNetworks) == 0 {
+		return
+	}
+	if key == "state.clone_ready" && !rt.VerifiedForkProfile(h.Capabilities["state.independent_fork"]) {
+		return
+	}
+	if (key == "storage.multidisk_capture" || key == "network.tap_restore") && !statePointCapability(h, rt.VMRestore).Supported {
+		return
+	}
+	c, advertised := h.Capabilities[key]
+	// The legacy Serve advertised stop only in per-execution inventory.
+	legacyStop := !advertised && key == "lifecycle.stop" && a.NativeStopContract()
+	if legacyStop || c.Status == "unknown" && c.ReasonCode == "CAPABILITY_NOT_VERIFIED" {
+		h.Capabilities[key] = rt.Capability{Status: "supported", Supported: true, VerifiedProfile: profile, ContractVersion: 1}
 	}
 }

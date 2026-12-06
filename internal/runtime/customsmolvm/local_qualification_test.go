@@ -1,6 +1,9 @@
 package customsmolvm
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,12 +12,25 @@ import (
 )
 
 func TestQualifiedLocalCapabilities(t *testing.T) {
-	const bundle = "sha256:eff2743ae4757e362ffa352474b1c2319e9493e27082844190771b0702f3fa90"
-	q, err := loadLocalQualification(bundle)
-	if err != nil || q == nil {
-		t.Fatal(q, err)
+	bundle := "sha256:" + strings.Repeat("1", 64)
+	workerDigest := "sha256:" + strings.Repeat("a", 64)
+	record := SelfHostQualification{Schema: "SelfHostQualification/1", BundleDigest: bundle, WorkerDigest: workerDigest,
+		PlatformDigest: bundle, RootArchive: bundle, RootDisk: bundle, Checks: map[string]string{
+			"fork-repeat-standby": bundle, "packet-native": bundle, "volume-checkpoint": bundle,
+		}}
+	path := filepath.Join(t.TempDir(), SelfHostQualificationFile)
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
 	}
-	a := &Adapter{route: Route{Bundle: bundle, PrivateNetworks: []PrivateNetwork{{ID: "private"}}}, qualification: q}
+	if err := os.WriteFile(path, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	q, err := ReadSelfHostQualification(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{route: Route{Bundle: bundle, PrivateNetworks: []PrivateNetwork{{ID: "private"}}}, qualification: &q}
 	supported := func(profile string) rt.Capability {
 		return rt.Capability{Status: "supported", Supported: true, ContractVersion: 1, VerifiedProfile: profile}
 	}
@@ -26,8 +42,9 @@ func TestQualifiedLocalCapabilities(t *testing.T) {
 		"state.checkpoint":           supported("managed-block-v1"),
 		"state.independent_fork":     supported(rt.NativeForkProfile),
 	}
-	keys := []string{rt.LiveComputeGrowthCapability, "network.fixed_internal", "network.native", "network.native_reidentity", "network.tap", "network.tap_restore", "state.clone_ready", "storage.block_attach", "storage.multidisk_capture"}
-	for _, key := range keys {
+	keys := []string{"network.native", "network.tap", "network.tap_restore", "state.clone_ready", "storage.block_attach", "storage.multidisk_capture", "lifecycle.standby", "lifecycle.standby_wake"}
+	unmeasured := []string{rt.LiveComputeGrowthCapability, "network.fixed_internal", "network.native_reidentity"}
+	for _, key := range append(append([]string{}, keys...), unmeasured...) {
 		caps[key] = unknown
 	}
 	h := Handshake{BundleDigest: bundle, Capabilities: caps}
@@ -36,7 +53,11 @@ func TestQualifiedLocalCapabilities(t *testing.T) {
 	if caps["network.tap"].Supported {
 		t.Fatal("different Worker qualified")
 	}
-	health.ExecutableDigest = q.WorkerDigest
+	health.ExecutableDigest = workerDigest
+	a.applyLocalQualification(Handshake{BundleDigest: workerDigest, Capabilities: caps}, health)
+	if caps["network.tap"].Supported {
+		t.Fatal("different Bundle qualified")
+	}
 	a.applyLocalQualification(h, health)
 	for _, key := range keys {
 		c := caps[key]
@@ -44,8 +65,10 @@ func TestQualifiedLocalCapabilities(t *testing.T) {
 			t.Fatal(key, c)
 		}
 	}
-	if launch := launchProfiles(h); !launch.Growth.Supported || launch.KernelCow.Status != "unsupported" {
-		t.Fatal(launch)
+	for _, key := range unmeasured {
+		if caps[key].Status != "unknown" {
+			t.Fatal("unmeasured capability was promoted", key, caps[key])
+		}
 	}
 	caps["storage.block_attach"] = rt.Capability{Status: "unsupported", ReasonCode: "disabled"}
 	caps["network.native"] = unknown
@@ -54,7 +77,10 @@ func TestQualifiedLocalCapabilities(t *testing.T) {
 	if caps["network.native"].Supported || caps["storage.block_attach"].ReasonCode != "disabled" {
 		t.Fatal(caps)
 	}
-	if other, err := loadLocalQualification("sha256:" + strings.Repeat("2", 64)); err != nil || other != nil {
-		t.Fatal(other, err)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "packet-native", "unmeasured-network", 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadSelfHostQualification(path); err == nil {
+		t.Fatal("unrecognized check qualified")
 	}
 }

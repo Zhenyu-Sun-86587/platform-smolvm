@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"sandbox-platform/internal/runtime/customsmolvm"
 )
 
 const customSystemImage = "custom"
@@ -59,6 +60,51 @@ func (e *engine) systemImage() string {
 		}
 	}
 	return ""
+}
+
+// Bind to the template actually imported (including when an upgrade reuses it).
+func (e *engine) installQualification(lib, bundle string) error {
+	name := customsmolvm.SelfHostQualificationFile
+	dst := filepath.Join(lib, name)
+	remove := func() error {
+		if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	src := filepath.Join(e.art, name)
+	q, err := customsmolvm.ReadSelfHostQualification(src)
+	if os.IsNotExist(err) || e.o.SystemImage != "" {
+		return remove()
+	}
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(filepath.Join(e.o.Etc, "templates.json"))
+	if err != nil {
+		return err
+	}
+	type templateReceipt struct {
+		Stamp string `json:"_selfhost_rootfs"`
+		Disk  string `json:"image_digest"`
+	}
+	var templates []templateReceipt
+	if err := json.Unmarshal(raw, &templates); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(templates, func(t templateReceipt) bool {
+		return "sha256:"+t.Stamp == q.RootArchive && t.Disk == q.RootDisk
+	}) {
+		return remove()
+	}
+	id, err := manifestIdentity(bundle)
+	if err != nil {
+		return err
+	}
+	if q.BundleDigest != id.Digest || q.PlatformDigest != "sha256:"+binaryInfo(e.releaseBinary("platformd")) {
+		return remove()
+	}
+	return copyFile(src, dst, 0444)
 }
 
 type importedSystemTemplate struct {

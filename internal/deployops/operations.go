@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/config"
+	"sandbox-platform/internal/runtime/customsmolvm"
 
 	assets "sandbox-platform/packaging/install/selfhost"
 )
@@ -300,6 +301,11 @@ func (e *engine) stageUpgrade() error {
 		if err = e.run("python3", "-B", dir+"/new/lib/selfhost_helper.py", "build-bundle", "--artifacts-dir", e.art, "--bundle-dir", dir+"/new/runtime"); err != nil {
 			return err
 		}
+		if e.skipRootfs {
+			if err = e.installQualification(dir+"/new/lib", dir+"/new/runtime"); err != nil {
+				return err
+			}
+		}
 	}
 	if HasConsole(e.h.Role) {
 		if err = e.extractComposio(dir + "/new/" + composioInstall); err != nil {
@@ -380,6 +386,10 @@ func (e *engine) switchUpgrade() error {
 			names = append(names, dir+"/"+f.Name())
 		}
 	}
+	qualification := "lib/" + customsmolvm.SelfHostQualificationFile
+	if HasWorker(e.h.Role) && !slices.Contains(names, qualification) {
+		names = append(names, qualification) // remove a stale receipt, with rollback support
+	}
 	if HasWorker(e.h.Role) && !e.keepRuntime {
 		names = append(names, "runtime")
 	}
@@ -400,6 +410,9 @@ func (e *engine) switchUpgrade() error {
 				return err
 			}
 			e.moved = append(e.moved, name)
+		}
+		if name == qualification && !exists(e.stage+"/new/"+name) {
+			continue
 		}
 		if err := os.Rename(e.stage+"/new/"+name, dst); err != nil {
 			return err
@@ -427,6 +440,12 @@ func (e *engine) switchUpgrade() error {
 	if HasWorker(e.h.Role) && !e.skipRootfs {
 		if err := e.upgradeSystemImage(); err != nil {
 			return err
+		}
+		if err := e.installQualification(e.o.Install+"/lib", e.o.Install+"/runtime"); err != nil {
+			return err
+		}
+		if exists(filepath.Join(e.o.Install, qualification)) {
+			e.installed = append(e.installed, qualification)
 		}
 	}
 	return e.startActive()

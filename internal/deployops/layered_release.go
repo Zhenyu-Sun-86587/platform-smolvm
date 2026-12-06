@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"sandbox-platform/internal/runtime/customsmolvm"
 )
 
 const manifestLimit = 64 << 10
@@ -42,14 +44,14 @@ type releaseLayer struct {
 // The manifest cannot add paths to an archive or redirect installed-file reuse.
 // Older platform builds can omit the CLI and optional Guest binaries.
 var layerPaths = map[string][]string{
-	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", composioArchive},
+	"platform":     {"platformd", "sandbox-node", "deepfork-deploy", "setup.sh", "release-tag", "sandboxctl", "sandbox-taskd", "sandbox-agent-session", composioArchive, customsmolvm.SelfHostQualificationFile},
 	"worker":       {"runtime/smolvm-resourced"},
 	"vmm-firmware": {"runtime/smolvm", "libkrun.so", "firmware/libkrunfw.so", "firmware/vmlinux", "firmware/kernel.config", "guest/identity-helper"},
 	"rootfs":       {rootfsArchive},
 }
 
 func optionalPlatformArtifact(path string) bool {
-	return path == "sandboxctl" || path == "sandbox-taskd" || path == "sandbox-agent-session"
+	return path == "sandboxctl" || path == "sandbox-taskd" || path == "sandbox-agent-session" || path == customsmolvm.SelfHostQualificationFile
 }
 
 var installedPaths = map[string]string{
@@ -222,6 +224,11 @@ func (e *engine) releaseArtifacts() error {
 	for _, name := range e.requiredLayers() {
 		if err := e.materializeLayer(name, m.Layers[name], dest, cache, work); err != nil {
 			return fmt.Errorf("layer %s: %w", name, err)
+		}
+	}
+	if _, listed := m.Layers["platform"].Files[customsmolvm.SelfHostQualificationFile]; !listed {
+		if err := os.Remove(filepath.Join(dest, customsmolvm.SelfHostQualificationFile)); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
 	e.art = dest
