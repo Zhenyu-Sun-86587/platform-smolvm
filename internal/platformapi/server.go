@@ -110,7 +110,17 @@ func New(e *lifecycle.Engine, catalog *snapshots.Catalog, web http.Handler) *Ser
 	s.routes()
 	return s
 }
+func (s *Server) withAuthWatch(ctx context.Context) context.Context {
+	if s == nil || s.Engine == nil || s.DB == nil {
+		return ctx
+	}
+	return gateway.WithAuthWatch(ctx, func() (<-chan struct{}, func()) {
+		return s.DB.Watch("authorization")
+	})
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(s.withAuthWatch(r.Context()))
 	host := requestHostname(r.Host)
 	if r.TLS != nil && r.TLS.ServerName != "" && !strings.EqualFold(r.TLS.ServerName, host) {
 		w.Header().Set("X-Sandbox-Forwarding", "not_started")

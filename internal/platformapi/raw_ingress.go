@@ -305,6 +305,7 @@ func (s *Server) allocateRawPort(ctx context.Context, tx *sql.Tx, mid string, gu
 }
 
 func (s *Server) reconcileRawIngress(ctx context.Context) {
+	ctx = s.withAuthWatch(ctx)
 	defer s.ingress.raw.Range(func(key, value any) bool { value.(*rawListener).stop(); s.ingress.raw.Delete(key); return true })
 	slots := make(chan struct{}, s.Config.Gateway.MaxConnections)
 	for {

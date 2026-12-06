@@ -133,19 +133,49 @@ func rawUDPFlow(ctx context.Context, public *net.UDPConn, addr netip.AddrPort, p
 			_ = backend.SetReadDeadline(time.Now().Add(idle))
 		}
 	}()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	watch := authWatchFrom(ctx)
 	for {
+		var (
+			changed <-chan struct{}
+			release func()
+		)
+		if watch != nil {
+			changed, release = watch()
+		}
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			if release != nil {
+				release()
+			}
 			return
 		case <-finished:
+			timer.Stop()
+			if release != nil {
+				release()
+			}
 			return
-		case <-tick.C:
+		case <-changed:
+			timer.Stop()
+			if release != nil {
+				release()
+			}
+			if check(ctx) != nil {
+				return
+			}
+		case <-timer.C:
+			if release != nil {
+				release()
+			}
 			if check(ctx) != nil {
 				return
 			}
 		case b := <-packets:
+			timer.Stop()
+			if release != nil {
+				release()
+			}
 			if check(ctx) != nil {
 				return
 			}

@@ -144,3 +144,30 @@ func TestHTTPWakeHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestRecheckWhileActiveWakesImmediatelyOnAuthEvent(t *testing.T) {
+	ch := make(chan struct{})
+	var revoked atomic.Bool
+	ctx := WithAuthWatch(t.Context(), func() (<-chan struct{}, func()) {
+		return ch, func() {}
+	})
+	denied := make(chan error, 1)
+	go RecheckWhileActive(ctx, func(context.Context) error {
+		if revoked.Load() {
+			return errors.New("revoked")
+		}
+		return nil
+	}, func(err error) { denied <- err })
+
+	time.Sleep(15 * time.Millisecond)
+	revoked.Store(true)
+	close(ch)
+	select {
+	case err := <-denied:
+		if err == nil || err.Error() != "revoked" {
+			t.Fatalf("unexpected denied error: %v", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("RecheckWhileActive did not wake promptly on authorization event")
+	}
+}

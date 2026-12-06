@@ -19,6 +19,7 @@ import (
 	"sandbox-platform/internal/apitypes"
 	"sandbox-platform/internal/auth"
 	"sandbox-platform/internal/environment"
+	"sandbox-platform/internal/gateway"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -645,8 +646,8 @@ func agentEventReadError(err error) *agentEventStreamError {
 }
 
 func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p auth.Principal, row agentsindex.Record, after uint64, limit int) error {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(s.withAuthWatch(r.Context()))
+	defer cancel(nil)
 	check := func() error {
 		if delegated := agentDelegationFrom(ctx); delegated != nil {
 			return delegated.check(ctx)
@@ -678,8 +679,7 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 		return nil
 	}
 	after = page.Next
-	reauth := time.NewTicker(time.Second)
-	defer reauth.Stop()
+	go gateway.RecheckWhileActive(ctx, func(context.Context) error { return check() }, cancel)
 	heartbeat := time.NewTicker(5 * time.Second)
 	defer heartbeat.Stop()
 
@@ -703,14 +703,10 @@ func (s *Server) streamAgentEvents(w http.ResponseWriter, r *http.Request, p aut
 	for {
 		select {
 		case <-ctx.Done():
-			if cause := context.Cause(r.Context()); errors.Is(cause, auth.ErrUnauthenticated) || errors.Is(cause, auth.ErrForbidden) {
+			if cause := context.Cause(ctx); errors.Is(cause, auth.ErrUnauthenticated) || errors.Is(cause, auth.ErrForbidden) {
 				return failStream(cause)
 			}
 			return nil
-		case <-reauth.C:
-			if err := check(); err != nil {
-				return failStream(err)
-			}
 		case <-heartbeat.C:
 			if !flush(agentEventPage{Items: []agents.Event{}, Next: after}) {
 				return nil

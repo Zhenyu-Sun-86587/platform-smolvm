@@ -99,19 +99,58 @@ func closeWrite(conn net.Conn) error {
 	return half.CloseWrite()
 }
 
-// RecheckWhileActive closes a live access path when its authorization expires.
+// AuthWatch registers a one-shot change watcher that closes its channel when
+// authorization state (credentials, principals, or memberships) mutates.
+type AuthWatch func() (<-chan struct{}, func())
+
+type authWatchKey struct{}
+
+// WithAuthWatch attaches an authorization change watcher to ctx so active
+// gateway streams react immediately to revocation events instead of waiting for
+// the periodic fallback check.
+func WithAuthWatch(ctx context.Context, watch AuthWatch) context.Context {
+	if watch == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, authWatchKey{}, watch)
+}
+
+func authWatchFrom(ctx context.Context) AuthWatch {
+	watch, _ := ctx.Value(authWatchKey{}).(AuthWatch)
+	return watch
+}
+
+// RecheckWhileActive closes a live access path when its authorization expires
+// or is revoked. When ctx carries an AuthWatch via WithAuthWatch, revocation
+// wakes immediately while a 1-second timer bounds time-based TTL expiry.
 func RecheckWhileActive(ctx context.Context, check func(context.Context) error, denied func(error)) {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	watch := authWatchFrom(ctx)
 	for {
+		var (
+			changed <-chan struct{}
+			release func()
+		)
+		if watch != nil {
+			changed, release = watch()
+		}
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if err := check(ctx); err != nil {
-				denied(err)
-				return
+			timer.Stop()
+			if release != nil {
+				release()
 			}
+			return
+		case <-changed:
+			timer.Stop()
+		case <-timer.C:
+		}
+		if release != nil {
+			release()
+		}
+		if err := check(ctx); err != nil {
+			denied(err)
+			return
 		}
 	}
 }

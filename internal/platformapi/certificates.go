@@ -270,7 +270,7 @@ func (s *Server) tcpClient(ctx context.Context, c *tls.Conn, serviceID string, p
 		return
 	}
 	defer backend.Close()
-	recheckCtx, stopRecheck := context.WithCancel(ctx)
+	recheckCtx, stopRecheck := context.WithCancel(s.withAuthWatch(ctx))
 	defer stopRecheck()
 	closeBoth := func() {
 		c.Close()

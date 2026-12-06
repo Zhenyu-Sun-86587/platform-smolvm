@@ -455,7 +455,7 @@ func (s *Server) serveNativeSSH(parent context.Context, conn net.Conn, ep native
 	}()
 	stopDown := context.AfterFunc(ctx, func() { down.Close(); up.Close() })
 	defer stopDown()
-	go gateway.RecheckWhileActive(ctx, check, func(error) { cancel() })
+	go gateway.RecheckWhileActive(s.withAuthWatch(ctx), check, func(error) { cancel() })
 	relayNativeSSH(ctx, up, channels, check)
 }
 
