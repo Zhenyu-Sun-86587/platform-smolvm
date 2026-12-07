@@ -25,9 +25,6 @@ func (a *Adapter) DiscoverVolumeConsumer(ctx context.Context, name string) (rt.E
 	if !identifier.MatchString(ref.InstanceID) || ref.ExecutionEpoch < 0 {
 		return ref, rt.ErrUnsupported
 	}
-	if ref.IncarnationID != "" {
-		return ref, fmt.Errorf("%w: %w", rt.ErrConflict, rt.ErrVolumeRequiresStopped)
-	}
 	return ref, nil
 }
 

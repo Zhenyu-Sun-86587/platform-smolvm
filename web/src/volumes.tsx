@@ -38,26 +38,34 @@ export function VolumeCatalog({ machines, actions, revision }: {
   const machine = eligible.find(item => item.machine_id === consumer)
   const machinePath = machine ? "machines/" + segment(machine.machine_id) : ""
   const leases = useCollection<VolumeAttachment & { volume_id: string }>(machine ? machinePath + "/volume-attachments" : "", revision)
-  const stopped = machine && machinePowerState(machine) === "stopped" && !machine.operation_id
+  const power = machine ? machinePowerState(machine) : ""
+  const running = power === "running"
+  const actionable = Boolean(machine && (power === "stopped" || power === "running") && !machine.operation_id)
 
   const attach = (selectedVolume: Volume) => {
-    if (!machine || !stopped) return
+    if (!machine || !actionable) return
     const attachments = (selectedVolume.snapshots ?? []).map(snapshot => ({ value: snapshot.snapshot_id, label: t(`Snapshot · v${snapshot.source_revision}`, `快照 · v${snapshot.source_revision}`) }))
     actions.dialog({
-      title: t("Reserve volume attachment", "预留数据卷挂载"),
-      description: t("The Worker makes the device available on the next cold start. Mount it inside the Guest.", "机器下次冷启动时即可识别此设备。请在虚拟机内挂载数据卷。"),
+      title: running ? t("Live hot-attach volume", "在线热挂载数据卷") : t("Attach volume", "挂载数据卷"),
+      description: running
+        ? t("Attaches immediately to the running machine with zero downtime. Specify a mount directory to auto-format (blank disk) and mount inside the guest.", "立即热挂载到运行中的机器，无需重启；填写挂载目录将自动格式化（空白盘）并挂载到虚拟机内。")
+        : t("Attaches on the next start. Specify a mount directory to auto-format (blank disk) and mount inside the guest.", "下次启动时自动连接；填写挂载目录将在启动时自动格式化（空白盘）并挂载。"),
       fields: [
-        { name: "device", label: t("Device key", "设备标识"), value: "data", required: true },
+        { name: "mount_path", label: t("Mount directory (optional)", "挂载目录（可选）"), value: "~/data", placeholder: "~/data" },
+        { name: "device", label: t("Device slot", "设备槽位"), value: "auto", required: true },
         { name: "snapshot", label: t("Access", "访问模式"), value: "", options: [{ value: "", label: t("Writable head", "当前可写版本") }, ...attachments] },
       ],
       act: async form => {
         const [volume, target] = await Promise.all([api.getVolume(selectedVolume.volume_id), api.getMachine(machine.machine_id)])
-        if (machinePowerState(target) !== "stopped" || target.operation_id || target.binding?.runtime_instance_id !== volume.runtime_instance_id) {
+        const targetPower = machinePowerState(target)
+        if ((targetPower !== "stopped" && targetPower !== "running") || target.operation_id || target.binding?.runtime_instance_id !== volume.runtime_instance_id) {
           throw new Error(t("The machine no longer has an available attachment slot on this worker.", "这台机器在当前工作节点上已没有可用的挂载位置。"))
         }
         const snapshot = str(form, "snapshot")
+        const mountPath = str(form, "mount_path").trim()
         return actions.mutate(machinePath + "/volume-attachments", {
-          volume_id: volume.volume_id, device_key: str(form, "device"), mode: snapshot ? "ro" : "rw",
+          volume_id: volume.volume_id, device_key: str(form, "device") || "auto", mode: snapshot ? "ro" : "rw",
+          ...(mountPath ? { mount_path: mountPath } : {}),
           ...(snapshot ? { snapshot_id: snapshot } : {}),
           expected_volume_revision: volume.revision, expected_generation: target.binding_generation,
         }, { revision: target.revision })
@@ -126,20 +134,22 @@ export function VolumeCatalog({ machines, actions, revision }: {
         <option value="">{t("Select machine", "选择机器")}</option>
         {eligible.map(item => <option key={item.machine_id} value={item.machine_id}>{item.name}</option>)}
       </select>
-      <button disabled={!current || current.state !== "available" || !stopped || current.runtime_instance_id !== machine?.binding?.runtime_instance_id}
-        onClick={() => current && attach(current)}>{t("Attach selected volume", "挂载所选数据卷")}</button>
+      <button disabled={!current || current.state !== "available" || !actionable || current.runtime_instance_id !== machine?.binding?.runtime_instance_id}
+        onClick={() => current && attach(current)}>{running ? t("Hot-attach selected volume", "热挂载所选数据卷") : t("Attach selected volume", "挂载所选数据卷")}</button>
     </>}>
       <Callout error={leases.error} />
       {machine && <State value={machinePowerState(machine)} />}
-      {machine && !stopped && <p>{t("Stop the machine before changing attachments.", "更改挂载前请先停止机器。")}</p>}
+      {machine && !actionable && <p>{t("Machine must be running or stopped without an active operation to change attachments.", "机器需处于运行中或已停止状态（且无进行中的操作）才可更改挂载。")}</p>}
       {machine && !leases.items && !leases.error && <div className={styles.skeleton} role="status" aria-label={t("Loading volume attachments", "正在加载挂载信息")} />}
       {machine && leases.items?.length === 0 && <EmptyState icon={<HardDrive size={17} />} title={t("No attached volumes", "尚未挂载数据卷")}
-        description={t("Select a volume to attach it while this machine is stopped.", "在机器停止时，选择需要挂载的数据卷。")} />}
+        description={running ? t("Select a volume above to live hot-attach it without restarting.", "在上方选择数据卷即可在线热挂载，无需重启。") : t("Select a volume above to attach it to this machine.", "在上方选择数据卷以挂载到此机器。")} />}
       <div className="rows">{leases.items?.map(lease => <div className="row" key={lease.attachment_id}>
-        <div><strong>{lease.device_key}</strong><small>{catalog.items?.find(item => item.volume_id === lease.volume_id)?.name ?? t("Volume", "数据卷")}</small></div>
+        <div><strong>{lease.mount_path ? `${lease.mount_path} (${lease.device_key})` : lease.device_key}</strong><small>{catalog.items?.find(item => item.volume_id === lease.volume_id)?.name ?? t("Volume", "数据卷")}</small></div>
         <span>{lease.mode === "ro" ? t("Read only", "只读") : t("Read and write", "读写")}</span><State value={lease.state} />
-        <button className="quiet-danger" disabled={!stopped || !machine} onClick={() => machine && actions.dialog({
-          title: t("Detach volume", "卸载数据卷"), destructive: true,
+        <button className="quiet-danger" disabled={!actionable || !machine} onClick={() => machine && actions.dialog({
+          title: running ? t("Live hot-detach volume", "在线热卸载数据卷") : t("Detach volume", "卸载数据卷"),
+          description: running ? t("Cleanly unmounts the filesystem inside the guest and removes the block device online. Fails safely if processes are using the mount directory.", "将先在虚拟机内卸载文件系统再在线移除块设备；若目录被占用将安全拒绝。") : undefined,
+          destructive: true,
           act: async () => {
             const [volume, target] = await Promise.all([api.getVolume(lease.volume_id), api.getMachine(machine.machine_id)])
             return actions.mutate("volume-attachments/" + segment(lease.attachment_id), {

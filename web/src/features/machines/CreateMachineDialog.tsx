@@ -50,14 +50,16 @@ function nameError(value: string) {
 }
 
 function normalizeMountPath(value: string) {
-  const trimmed = value.trim()
+  let trimmed = value.trim()
+  if (trimmed === "~") trimmed = "/home/pock"
+  else if (trimmed.startsWith("~/")) trimmed = "/home/pock/" + trimmed.slice(2)
   if (trimmed.length > 1) return trimmed.replace(/\/+$/, "")
   return trimmed
 }
 
 function mountPathError(value: string) {
   const normalized = normalizeMountPath(value)
-  if (!normalized || normalized[0] !== "/") return t("Enter an absolute mount path, such as /data.", "请输入绝对挂载路径，例如 /data。")
+  if (!normalized || normalized[0] !== "/") return t("Enter an absolute mount path or ~/path, such as ~/data.", "请输入挂载路径，例如 ~/data 或 /home/pock/data。")
   if (normalized === "/") return t("Cannot mount a data disk at /.", "不能将数据盘挂载到根目录 /。")
   if (normalized.includes("//") || normalized.includes("\0") || normalized.split("/").some(part => part === "." || part === "..")) {
     return t("Mount path must be a clean absolute path without // or .. segments.", "挂载路径不能包含 //、. 或 ..。")
@@ -108,7 +110,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const volumes = useCollection<Volume>(system ? "volumes" : "", revision)
   const [diskChoice, setDiskChoice] = useState("0")
   const [volumeID, setVolumeID] = useState("")
-  const [volumePath, setVolumePath] = useState("/data")
+  const [volumePath, setVolumePath] = useState("~/data")
   const [volumeReadOnly, setVolumeReadOnly] = useState(false)
   const independentVolumes = (volumes.items ?? []).filter(volume => volume.lifecycle === "persistent" && volume.state === "available")
   const inUse = (volume: Volume) => volume.attachments.some(attachment => attachment.mode === "rw" ||
@@ -163,10 +165,10 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const selectedDiskGiB = effectiveDiskChoice === "existing" ? 0 : Number(effectiveDiskChoice === "custom" ? customDisk : effectiveDiskChoice)
   const dataDiskGiB = system ? selectedDiskGiB : 0
   const normalizedVolumePath = normalizeMountPath(volumePath)
-  const mountIssue = effectiveDiskChoice === "existing" ? mountPathError(volumePath) : undefined
+  const mountIssue = effectiveDiskChoice !== "0" ? mountPathError(volumePath) : undefined
   const diskValid = !system || effectiveDiskChoice === "0" || (effectiveDiskChoice === "existing"
     ? Boolean(selectedVolume && runtime?.runtime_instance_id === selectedVolume.runtime_instance_id && !mountIssue)
-    : positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096)
+    : positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096 && !mountIssue)
   const [network, setNetwork] = useState("")
   const [networkMode, setNetworkMode] = useState("")
   const [growth, setGrowth] = useState(false)
@@ -180,7 +182,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         (automatic ? t("No Worker has reported Kernel CoW launch support.", "尚无工作节点支持以内核写时复制模式启动。") : t("This Worker has not reported Kernel CoW launch support.", "此工作节点尚未报告对内核写时复制启动的支持。"))
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  const [retry, setRetry] = useState<{ body: MachineRequest; diskGiB: number }>()
+  const [retry, setRetry] = useState<{ body: MachineRequest; diskGiB: number; mountPath: string }>()
   const [issue, setIssue] = useState<unknown>()
   const [receipt, setReceipt] = useState<Operation>()
   const [diskSetup, setDiskSetup] = useState<DiskSetup>()
@@ -263,6 +265,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     if (inFlight.current || receipt || diskSetup) return
     const body = retry?.body ?? request()
     const diskGiB = retry?.diskGiB ?? dataDiskGiB
+    const mountPath = retry?.mountPath ?? normalizedVolumePath
     if (!body) return
     setBusy(true)
     inFlight.current = true
@@ -275,7 +278,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       accepted = await actions.mutate<Operation>("machines", body)
       setRetry(undefined)
       if (controller) {
-        await provisionDataDisk(accepted, diskGiB, start, actions, setDiskSetup, controller.signal)
+        await provisionDataDisk(accepted, diskGiB, mountPath, start, actions, setDiskSetup, controller.signal)
       } else setReceipt(accepted)
     } catch (error) {
       setIssue(error)
@@ -286,7 +289,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       const unconfirmed = !(error instanceof PlatformError) || error.status >= 500 || error.status === 408 ||
         detail?.effect === "unknown" || detail?.effect === "partial" || detail?.effect === "applied" ||
         detail?.retry === "verify_original_intent" || Boolean(detail?.operation_id)
-      setRetry(unconfirmed ? { body, diskGiB } : undefined)
+      setRetry(unconfirmed ? { body, diskGiB, mountPath } : undefined)
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -431,14 +434,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
               </option>)}
             </select>
           </label>
-          <label className={styles.field}><span>{t("Mount directory", "挂载目录")}</span>
-            <input value={volumePath} required placeholder="/data" aria-invalid={Boolean(mountIssue)} disabled={busy || uncertain} onChange={event => setVolumePath(event.target.value)} />
-            {mountIssue && <small className={styles.fieldError}>{mountIssue}</small>}
-          </label>
           <label className={styles.checkbox}><input type="checkbox" checked={volumeReadOnly} disabled={busy || uncertain}
             onChange={event => setVolumeReadOnly(event.target.checked)} /> {t("Mount read-only", "只读挂载")}</label>
         </>}
-        {dataDiskGiB > 0 && <small>{t("The machine is created stopped to attach the disk. Format and mount the new device inside the guest.", "机器将先以停止状态创建并连接数据盘。请在虚拟机内格式化并挂载新设备。")}</small>}
+        {effectiveDiskChoice !== "0" && <label className={styles.field}><span>{t("Mount directory", "挂载目录")}</span>
+          <input value={volumePath} required placeholder="~/data" aria-invalid={Boolean(mountIssue)} disabled={busy || uncertain} onChange={event => setVolumePath(event.target.value)} />
+          {mountIssue && <small className={styles.fieldError}>{mountIssue}</small>}
+        </label>}
+        {dataDiskGiB > 0 && <small>{t("On first start, the blank data disk is automatically formatted as ext4, mounted at this directory, and owned by pock.", "首次启动时，空白数据盘将自动格式化为 ext4、挂载到此目录并授权给 pock 用户。")}</small>}
       </>}
 
       {preview ? <>

@@ -14,6 +14,38 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
+// DefaultMountPath is the default guest mount directory for attached data volumes (~ -> /home/pock).
+const DefaultMountPath = "/home/pock/data"
+
+// NormalizeMountPath expands ~/ shorthand to /home/pock and validates a canonical absolute mount directory.
+func NormalizeMountPath(raw string) (string, error) {
+	mount := strings.TrimSpace(raw)
+	switch {
+	case mount == "~":
+		mount = "/home/pock"
+	case strings.HasPrefix(mount, "~/"):
+		mount = "/home/pock/" + strings.TrimPrefix(mount, "~/")
+	}
+	if len(mount) > 1 {
+		mount = strings.TrimRight(mount, "/")
+	}
+	if mount == "/" || !path.IsAbs(mount) || path.Clean(mount) != mount || len(mount) > 4096 ||
+		strings.IndexFunc(mount, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("%w: select a canonical absolute mount directory (such as ~/data or /home/pock/data)", registry.ErrInvalid)
+	}
+	for _, reserved := range []string{"/dev", "/proc", "/sys"} {
+		if nestedMount(reserved, mount) {
+			return "", fmt.Errorf("%w: %s cannot be used as a volume mount directory", registry.ErrInvalid, mount)
+		}
+	}
+	return mount, nil
+}
+
+// MountsOverlap reports whether two canonical mount paths are equal or nested.
+func MountsOverlap(a, b string) bool {
+	return nestedMount(a, b) || nestedMount(b, a)
+}
+
 // NormalizeCreateAttachments validates the whole request before choosing a Worker.
 func NormalizeCreateAttachments(items []rt.CreateVolumeAttachment) error {
 	if len(items) > 20 {
@@ -24,17 +56,14 @@ func NormalizeCreateAttachments(items []rt.CreateVolumeAttachment) error {
 		if item.Mode == "" {
 			item.Mode = "rw"
 		}
-		mount := item.MountPath
-		if !nodeproto.ValidID(item.VolumeID) || (item.Mode != "rw" && item.Mode != "ro") ||
-			mount == "/" || !path.IsAbs(mount) || path.Clean(mount) != mount || len(mount) > 4096 ||
-			strings.IndexFunc(mount, unicode.IsControl) >= 0 {
+		if !nodeproto.ValidID(item.VolumeID) || (item.Mode != "rw" && item.Mode != "ro") {
 			return fmt.Errorf("%w: select a volume, rw or ro mode, and a canonical absolute mount directory", registry.ErrInvalid)
 		}
-		for _, reserved := range []string{"/dev", "/proc", "/sys"} {
-			if nestedMount(reserved, mount) {
-				return fmt.Errorf("%w: %s cannot be used as a volume mount directory", registry.ErrInvalid, mount)
-			}
+		mount, err := NormalizeMountPath(item.MountPath)
+		if err != nil {
+			return err
 		}
+		item.MountPath = mount
 		for _, prior := range items[:i] {
 			if prior.VolumeID == item.VolumeID || nestedMount(prior.MountPath, mount) || nestedMount(mount, prior.MountPath) {
 				return fmt.Errorf("%w: repeated volume or overlapping mount directories", registry.ErrInvalid)

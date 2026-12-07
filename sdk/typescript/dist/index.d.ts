@@ -859,14 +859,17 @@ export interface VolumeSnapshot {
 }
 export interface VolumeAttachmentSpec {
     volume_id: string;
-    device_key: string;
+    device_key?: string;
+    mount_path?: string;
     mode?: "rw" | "ro";
     snapshot_id?: string;
     fork_policy?: "clone" | "share_immutable" | "reject";
     capture_policy?: "include" | "external";
     expected_volume_revision?: number;
 }
-export interface VolumeAttachment extends Pick<VolumeAttachmentSpec, "device_key"> {
+export interface VolumeAttachment {
+    device_key: string;
+    mount_path?: string;
     attachment_id: string;
     instance_id: string;
     mode: "rw" | "ro";

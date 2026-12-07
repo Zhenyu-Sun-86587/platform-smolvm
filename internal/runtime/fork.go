@@ -140,6 +140,7 @@ type NativeForkControl interface {
 type NativeBlock struct {
 	CapacityBytes     uint64 `json:"capacity_bytes"`
 	ReadOnly          bool   `json:"read_only"`
+	HotplugSlot       bool   `json:"hotplug_slot,omitempty"`
 	ManagedAttachment *struct {
 		AttachmentID   string `json:"attachment_id"`
 		DeviceID       string `json:"device_id"`
@@ -192,7 +193,13 @@ func (i NativeInventory) ForkEvidence() ForkInventory {
 			continue
 		}
 		block := device.Block
-		if block == nil || block.ManagedAttachment == nil {
+		if block == nil {
+			return empty
+		}
+		if block.HotplugSlot && block.ManagedAttachment == nil {
+			continue
+		}
+		if block.ManagedAttachment == nil {
 			return empty
 		}
 		a := block.ManagedAttachment

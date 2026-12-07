@@ -64,7 +64,8 @@ type capturedDevice struct {
 	Block      *struct {
 		CapacityBytes uint64 `json:"capacity_bytes"`
 		ReadOnly      *bool  `json:"read_only"`
-		Attachment    struct {
+		HotplugSlot   bool   `json:"hotplug_slot"`
+		Attachment    *struct {
 			DeviceID       string `json:"device_id"`
 			Role           string `json:"role"`
 			VolumeID       string `json:"volume_id"`
@@ -86,6 +87,13 @@ func projectCapturedDisks(devices []capturedDevice, roots []string, epoch int64)
 		}
 		block := device.Block
 		if device.VirtioType != 2 || block == nil || block.ReadOnly == nil || ids[device.ID] {
+			return nil
+		}
+		if block.HotplugSlot && block.Attachment == nil {
+			ids[device.ID] = true
+			continue
+		}
+		if block.Attachment == nil {
 			return nil
 		}
 		attachment := block.Attachment

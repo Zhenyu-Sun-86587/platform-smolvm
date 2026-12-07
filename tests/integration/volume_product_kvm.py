@@ -97,7 +97,7 @@ class Product:
         inventory = self.platform.native(f"/instances/{ref['instance_id']}/inventory")
         blocks = [device["block"] for device in inventory["inventory"]["devices"] if device.get("block")]
         return {block["managed_attachment"]["volume_id"]: (f"/dev/vd{chr(ord('a') + i)}", block["managed_attachment"])
-                for i, block in enumerate(blocks)}
+                for i, block in enumerate(blocks) if block.get("managed_attachment")}
 
     def head_collected(self, resource):
         return worker(self.platform.worker, "QueryResource", {"resource_id": resource})["state"] == "deleted" and (
@@ -682,7 +682,7 @@ def native_roles_case(platform):
                    route_id="deep", bundle_digest=platform.bundle_id, operation_id="snapshot-all-roles",
                    request_digest=request_digest("snapshot-all-roles"), expected=ref)["point"]
     captured = {item["block"]["managed_attachment"]["role"]: item["block"]["managed_attachment"]
-                for item in point["devices"] if item.get("block")}
+                for item in point["devices"] if item.get("block") and item["block"].get("managed_attachment")}
     assert set(captured) == set(roles)
     assert all(original_ids[role] in point["disk_generations"] for role in roles), point["disk_generations"]
 
@@ -911,6 +911,75 @@ def growth_fault_case(platform, objects):
           "A fresh KVM read the original 16 MiB data and wrote to the 32 MiB successor.", flush=True)
 
 
+def hotplug_case(platform):
+    """Verify zero-downtime live hot-attach, auto-format, auto-mount ~/data, chown pock, busy refusal, and live hot-detach."""
+    product = Product(platform)
+    machine = product.machine("Hotplug live VM")
+    ref = product.start(machine)
+    initial_boot_id = platform.guest(ref, ["/bin/cat", "/proc/sys/kernel/random/boot_id"]).strip()
+    initial_pid = platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"]
+
+    # 1. Create a blank 64 MiB persistent volume and live hot-attach at ~/data while running.
+    vol = product.volume("hot-data", size=64 * MIB)
+    lease = product.attach(machine, vol, "auto", mount_path="~/data")
+    assert lease["device_key"].startswith("hotplug-rw-"), lease
+    assert lease["state"] == "attached", lease
+
+    # Verify zero downtime: exact same VM PID and guest boot_id.
+    assert platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"] == initial_pid
+    assert platform.guest(ref, ["/bin/cat", "/proc/sys/kernel/random/boot_id"]).strip() == initial_boot_id
+
+    # Verify mount_path projected on API list.
+    listed = platform.app(machine + "/volume-attachments")["items"]
+    assert len(listed) == 1 and listed[0]["mount_path"] == "/home/pock/data", listed
+
+    # Verify auto-formatted ext4, mounted at /home/pock/data, owned by pock:pock, writable by pock.
+    check = platform.guest(ref, ["/bin/sh", "-ec", """
+        findmnt -rn -o FSTYPE,TARGET /home/pock/data
+        stat -c '%U:%G' /home/pock/data
+        su -s /bin/sh pock -c 'echo live-hotplug-ok > /home/pock/data/probe.txt'
+        cat /home/pock/data/probe.txt
+    """]).decode()
+    assert "ext4 /home/pock/data" in check and "pock:pock" in check and "live-hotplug-ok" in check, check
+    print(f"Live hot-attach succeeded on {lease['device_key']} at /home/pock/data (same PID {initial_pid}).", flush=True)
+
+    # 2. Verify busy-mount safety: holding a file open on /home/pock/data refuses live detach safely.
+    platform.guest(ref, ["/bin/sh", "-ec", "nohup sh -c 'cd /home/pock/data && exec sleep 30' >/dev/null 2>&1 </dev/null & echo $! > /run/hold-hotplug.pid"])
+    latest_vol = product.read_volume(vol["volume_id"])
+    busy_fail = product.failure("VOLUME_MOUNT_BUSY", "volume-attachments/" + lease["attachment_id"],
+                                {"expected_volume_revision": latest_vol["revision"]}, machine=machine, method="DELETE")
+    assert "busy" in busy_fail["error"]["message"].lower() or "unmount" in busy_fail["error"]["message"].lower(), busy_fail
+    platform.guest(ref, ["/bin/sh", "-ec", "pid=$(cat /run/hold-hotplug.pid); kill -9 \"$pid\" 2>/dev/null || true; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.05; done"])
+    print("Busy mount safely refused live hot-detach.", flush=True)
+
+    # 3. Clean live hot-detach while running.
+    latest_vol = product.read_volume(vol["volume_id"])
+    product.applied("volume-attachments/" + lease["attachment_id"],
+                    {"expected_volume_revision": latest_vol["revision"]}, machine=machine, method="DELETE")
+    assert platform.app(machine + "/volume-attachments")["items"] == []
+    assert platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"] == initial_pid
+    unmounted = platform.guest(ref, ["/bin/sh", "-ec", "if findmnt -rn /home/pock/data >/dev/null 2>&1; then echo STILL_MOUNTED; else echo CLEAN; fi"]).decode().strip()
+    assert unmounted == "CLEAN", unmounted
+    print("Live hot-detach unmounted and removed block device cleanly with zero downtime.", flush=True)
+
+    # 4. Re-hot-attach the same volume at ~/data2 and confirm probe.txt persisted intact.
+    latest_vol = product.read_volume(vol["volume_id"])
+    lease2 = product.attach(machine, latest_vol, "auto", mount_path="~/data2")
+    persisted = platform.guest(ref, ["/bin/cat", "/home/pock/data2/probe.txt"]).decode().strip()
+    assert persisted == "live-hotplug-ok", persisted
+    assert platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"] == initial_pid
+    print(f"Re-hot-attach on {lease2['device_key']} at /home/pock/data2 preserved probe.txt.", flush=True)
+
+    # 5. Live Fork while hot-attached volume + empty hotplug slots are active!
+    platform.wait_capability(machine, "state.independent_fork")
+    forked = product.applied(machine + "/forks", {"child_name": "Hotplug forked child", "require_independent": True}, machine=machine)
+    child = "machines/" + forked["result"]["child_machine_id"]
+    child_ref = product.execution(child)
+    child_data = platform.guest(child_ref, ["/bin/cat", "/home/pock/data2/probe.txt"]).decode().strip()
+    assert child_data == "live-hotplug-ok", child_data
+    print("Live Fork with hot-attached volume + dormant hotplug slots succeeded cleanly!", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("bundle", "platformd", "system-image"):
@@ -918,7 +987,7 @@ def main():
     parser.add_argument("--checkpoint-data-only", action="store_true",
                         help="omit projection assertions when measuring a historical installation")
     parser.add_argument("--case", choices=("checkpoint", "detached-checkpoint", "deleted-checkpoint", "lifecycle",
-                                           "machine-fork", "native-roles", "growth-fault", "running-delete", "hibernated-expiry"),
+                                           "machine-fork", "native-roles", "growth-fault", "running-delete", "hibernated-expiry", "hotplug"),
                         default="checkpoint")
     parser.add_argument("--fsync-shim", type=lambda path: Path(path).resolve(strict=True),
                         help="prebuilt shared library from tests/fixtures/volume-fsync-fault.c")
@@ -977,6 +1046,8 @@ def main():
                 machine_fork_case(platform)
             elif args.case == "native-roles":
                 native_roles_case(platform)
+            elif args.case == "hotplug":
+                hotplug_case(platform)
             else:
                 growth_fault_case(platform, platform.objects)
         except BaseException:

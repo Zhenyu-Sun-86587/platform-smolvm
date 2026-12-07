@@ -22,6 +22,7 @@ type Attachment struct {
 	VolumeID  string `json:"volume_id"`
 	MachineID string `json:"machine_id"`
 	BindingID string `json:"binding_id"`
+	MountPath string `json:"mount_path,omitempty"`
 	rt.VolumeAttachment
 }
 
@@ -90,17 +91,17 @@ func GetSnapshot(ctx context.Context, db *sql.DB, owner, id string) (Snapshot, e
 
 func GetAttachment(ctx context.Context, db *sql.DB, owner, id string) (Attachment, error) {
 	var v Attachment
-	if err := db.QueryRowContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,a.state,a.revision
-		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id WHERE v.owner_id=? AND a.id=?`, owner, id).
-		Scan(&v.ID, &v.VolumeID, &v.MachineID, &v.BindingID, &v.State, &v.Revision); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,COALESCE(m.mount_path,''),a.state,a.revision
+		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id LEFT JOIN volume_mount_paths m ON m.attachment_id=a.id WHERE v.owner_id=? AND a.id=?`, owner, id).
+		Scan(&v.ID, &v.VolumeID, &v.MachineID, &v.BindingID, &v.MountPath, &v.State, &v.Revision); err != nil {
 		return v, err
 	}
 	return v, nil
 }
 
 func ListAttachments(ctx context.Context, db *sql.DB, owner, machine string) ([]Attachment, error) {
-	rows, err := db.QueryContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,v.worker_receipt_json
-		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id
+	rows, err := db.QueryContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,COALESCE(m.mount_path,''),v.worker_receipt_json
+		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id LEFT JOIN volume_mount_paths m ON m.attachment_id=a.id
 		WHERE v.owner_id=? AND a.machine_id=? AND a.state='reserved' ORDER BY a.id`, owner, machine)
 	return readAttachments(rows, err)
 }
@@ -108,8 +109,8 @@ func ListAttachments(ctx context.Context, db *sql.DB, owner, machine string) ([]
 // LaunchDisks supplies the product attachment declarations for the exact Worker
 // consumer. The Worker validates the declaration and gives the VMM its real FDs.
 func LaunchDisks(ctx context.Context, db *sql.DB, machine, consumer string, route rt.VolumeRoute) ([]rt.LaunchDisk, error) {
-	rows, err := db.QueryContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,v.worker_receipt_json
-		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id
+	rows, err := db.QueryContext(ctx, `SELECT a.id,a.volume_id,a.machine_id,a.binding_id,COALESCE(m.mount_path,''),v.worker_receipt_json
+		FROM volume_attachments a JOIN volumes v ON v.id=a.volume_id LEFT JOIN volume_mount_paths m ON m.attachment_id=a.id
 		WHERE a.machine_id=? AND v.runtime_instance_id=? AND v.runtime_bundle_id=? AND a.state='reserved' ORDER BY a.id`,
 		machine, route.RuntimeInstanceID, route.RuntimeBundleID)
 	attached, err := readAttachments(rows, err)
@@ -136,7 +137,7 @@ func readAttachments(rows *sql.Rows, err error) ([]Attachment, error) {
 	for rows.Next() {
 		var item Attachment
 		var id, raw string
-		if err := rows.Scan(&id, &item.VolumeID, &item.MachineID, &item.BindingID, &raw); err != nil {
+		if err := rows.Scan(&id, &item.VolumeID, &item.MachineID, &item.BindingID, &item.MountPath, &raw); err != nil {
 			return nil, err
 		}
 		var observation rt.VolumeObservation
@@ -196,11 +197,24 @@ func Apply(ctx context.Context, tx *sql.Tx, route rt.VolumeRoute, name, machine,
 		return registry.ErrConflict
 	}
 	if action == "detach" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM volume_mount_paths WHERE attachment_id=?`, attachment); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE volume_attachments SET state='detached',revision=revision+1
 			WHERE id=? AND volume_id=? AND machine_id=? AND state='reserved'`, attachment, v.ID, machine)
 		return err
 	}
 	return nil
+}
+
+// SetMountPath persists the guest mount path for an attached volume so starts and restarts auto-mount it.
+func SetMountPath(ctx context.Context, tx *sql.Tx, attachmentID, mountPath string) error {
+	if mountPath == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO volume_mount_paths(attachment_id,mount_path) VALUES(?,?)
+		ON CONFLICT(attachment_id) DO UPDATE SET mount_path=excluded.mount_path`, attachmentID, mountPath)
+	return err
 }
 
 func applySnapshots(ctx context.Context, tx *sql.Tx, v rt.VolumeObservation) error {

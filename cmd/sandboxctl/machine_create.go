@@ -389,8 +389,8 @@ func (c *client) createMachine() *cobra.Command {
 		var attachments []rt.CreateVolumeAttachment
 		for _, arg := range volumeArgs {
 			id, mount, ok := strings.Cut(arg, ":")
-			if !ok || id == "" || !strings.HasPrefix(mount, "/") {
-				return errors.New("--volume expects VOLUME_ID:/guest/path[:ro|rw]")
+			if !ok || id == "" || (!strings.HasPrefix(mount, "/") && !strings.HasPrefix(mount, "~/") && mount != "~") {
+				return errors.New("--volume expects VOLUME_ID:~/data[:ro|rw] or VOLUME_ID:/guest/path[:ro|rw]")
 			}
 			access := "rw"
 			if path, readonly := strings.CutSuffix(mount, ":ro"); readonly {
@@ -509,7 +509,7 @@ func (c *client) createMachine() *cobra.Command {
 	create.Flags().StringVar(&visibility, "visibility", "", "Machine visibility (private or shared)")
 	create.Flags().StringVar(&deleteAfter, "delete-after", "", deleteAfterHelp)
 	create.Flags().StringVar(&template, "template", "", "Template ID (defaults to the latest usable template in the preferred boot mode)")
-	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:/guest/path[:ro|rw] (repeatable)")
+	create.Flags().StringArrayVar(&volumeArgs, "volume", nil, "Mount a persistent volume as VOLUME_ID:~/data[:ro|rw] or VOLUME_ID:/guest/path[:ro|rw] (repeatable)")
 	create.Flags().StringVar(&fromSnapshot, "from-snapshot", "", "Restore a snapshot ID, name or NAME@VERSION to a new machine")
 	create.Flags().StringVar(&team, "team", "", "Create from this team’s default shared snapshot")
 	create.Flags().StringVar(&restoreSpec, "spec", "", "Versioned Spec file for a snapshot restore (YAML, or - for standard input)")

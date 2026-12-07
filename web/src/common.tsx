@@ -215,6 +215,7 @@ export type Field = {
   type?: "text" | "number" | "password" | "checkbox" | "textarea" | "file"
   options?: { value: string; label?: string; disabled?: boolean }[]
   value?: string | boolean | number
+  placeholder?: string
   required?: boolean
   min?: number
   max?: number
@@ -267,7 +268,7 @@ export function Dialog({ config, close }: { config: DialogConfig; close: () => v
           </select>
             : field.type === "textarea" ? <textarea name={field.name} defaultValue={String(field.value ?? "")} required={field.required} rows={4} />
               : field.type === "checkbox" ? <input type="checkbox" name={field.name} defaultChecked={Boolean(field.value)} />
-                : <input type={field.type ?? "text"} name={field.name} defaultValue={field.type === "file" ? undefined : String(field.value ?? "")} min={field.min} max={field.max} required={field.required} />}
+                : <input type={field.type ?? "text"} name={field.name} defaultValue={field.type === "file" ? undefined : String(field.value ?? "")} placeholder={field.placeholder} min={field.min} max={field.max} required={field.required} />}
           {field.note && <small>{t(field.note)}</small>}
         </label>)}
         <Callout error={error} onFollowOperation={close} />

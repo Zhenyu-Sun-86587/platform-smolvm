@@ -22,6 +22,7 @@ type volumeIntent struct {
 	VolumeID          string        `json:"volume_id,omitempty"`
 	Name              string        `json:"name"`
 	ExpectedRevision  int64         `json:"expected_revision"`
+	MountPath         string        `json:"mount_path,omitempty"`
 	Command           volumeCommand `json:"command"`
 	RetiredAttachment *retiredLease `json:"retired_attachment,omitempty"`
 }
@@ -290,6 +291,7 @@ func (s *Server) volumeAttachmentRoutes() {
 		var input struct {
 			VolumeID               string `json:"volume_id"`
 			DeviceKey              string `json:"device_key"`
+			MountPath              string `json:"mount_path,omitempty"`
 			Mode                   string `json:"mode"`
 			SnapshotID             string `json:"snapshot_id,omitempty"`
 			ForkPolicy             string `json:"fork_policy,omitempty"`
@@ -303,8 +305,28 @@ func (s *Server) volumeAttachmentRoutes() {
 		if err := decode(r, &input); err != nil {
 			return err
 		}
-		if input.ExpectedVolumeRevision < 1 || input.ExpectedGeneration < 1 || input.DeviceKey == "" || input.DeviceKey == "root" {
+		if input.DeviceKey == "" {
+			input.DeviceKey = "auto"
+		}
+		if input.ExpectedVolumeRevision < 1 || input.ExpectedGeneration < 1 || input.DeviceKey == "root" {
 			return registry.ErrInvalid
+		}
+		var mountPath string
+		if strings.TrimSpace(input.MountPath) != "" {
+			normalized, err := volumes.NormalizeMountPath(input.MountPath)
+			if err != nil {
+				return err
+			}
+			existing, err := volumes.ListAttachments(r.Context(), s.DB.ReadDB(), p.ID, r.PathValue("machine"))
+			if err != nil {
+				return err
+			}
+			for _, item := range existing {
+				if item.MountPath != "" && volumes.MountsOverlap(item.MountPath, normalized) {
+					return fmt.Errorf("%w: mount directory %s overlaps existing attachment %s", registry.ErrConflict, normalized, item.MountPath)
+				}
+			}
+			mountPath = normalized
 		}
 		if input.Mode == "" {
 			input.Mode = "rw"
@@ -328,7 +350,7 @@ func (s *Server) volumeAttachmentRoutes() {
 		if err != nil {
 			return err
 		}
-		intent := volumeIntent{VolumeRoute: volume.VolumeRoute, VolumeID: volume.ID, Name: volume.Name, ExpectedRevision: input.ExpectedVolumeRevision,
+		intent := volumeIntent{VolumeRoute: volume.VolumeRoute, VolumeID: volume.ID, Name: volume.Name, ExpectedRevision: input.ExpectedVolumeRevision, MountPath: mountPath,
 			Command: volumeCommand{Action: "attach", DeviceKey: input.DeviceKey, Mode: input.Mode, SnapshotID: input.SnapshotID, ForkPolicy: input.ForkPolicy, CapturePolicy: input.CapturePolicy}}
 		return s.acceptVolume(w, r, p, intent, r.PathValue("machine"), input.ExpectedGeneration)
 	})
@@ -409,15 +431,17 @@ func (s *Server) volumeJob(ctx context.Context, job *lifecycle.Job) error {
 			return err
 		}
 	}
+	var liveRef *rt.ExecutionRef
 	switch command.Action {
 	case "snapshot":
 		command.SnapshotID = "vsnap_" + id
 	case "attach", "detach":
-		if job.Intent.Volume == nil {
-			consumer, ok := job.Runtime.(rt.VolumeConsumerResolver)
-			if !ok {
-				return &lifecycle.Failure{Code: "VOLUME_TOPOLOGY_UNAVAILABLE", Message: "volume topology requires a stopped Worker-bound machine"}
+		consumer, ok := job.Runtime.(rt.VolumeConsumerResolver)
+		if !ok {
+			if job.Intent.Volume == nil {
+				return &lifecycle.Failure{Code: "VOLUME_TOPOLOGY_UNAVAILABLE", Message: "volume topology requires a Worker-bound machine"}
 			}
+		} else {
 			if consumerBinding.PowerState == registry.PowerHibernated {
 				return fmt.Errorf("%w: %w", &lifecycle.Failure{
 					Code: "VOLUME_TOPOLOGY_UNAVAILABLE", Message: "volume topology requires a cold stop after waking the saved execution",
@@ -431,11 +455,28 @@ func (s *Server) volumeJob(ctx context.Context, job *lifecycle.Job) error {
 				(consumerBinding.RuntimeInstanceObjectID != ref.InstanceID || consumerBinding.ExecutionEpoch > ref.ExecutionEpoch) {
 				return registry.ErrConflict
 			}
-			command.InstanceID = ref.InstanceID
-			command.ExecutionEpoch = &ref.ExecutionEpoch
+			if ref.IncarnationID != "" {
+				copied := ref
+				liveRef = &copied
+			}
+			if job.Intent.Volume == nil {
+				command.InstanceID = ref.InstanceID
+				command.ExecutionEpoch = &ref.ExecutionEpoch
+			}
 		}
-		if command.Action == "attach" {
+		if command.Action == "attach" && job.Intent.Volume == nil {
 			command.AttachmentID = "vatt_" + id
+		}
+	}
+	if command.Action == "detach" && liveRef != nil && job.Intent.Volume == nil {
+		if native, ok := job.Runtime.(rt.NativeControl); ok {
+			if guest, ok := job.Runtime.(rt.NativeGuestControl); ok {
+				if inventory, err := native.NativeInventory(ctx, *liveRef); err == nil {
+					if _, unmountErr := lifecycle.UnmountVerifiedSystemVolume(ctx, guest, *liveRef, inventory, command.AttachmentID); unmountErr != nil {
+						return unmountErr
+					}
+				}
+			}
 		}
 	}
 	if job.Intent.Volume == nil {
@@ -477,10 +518,38 @@ func (s *Server) volumeJob(ctx context.Context, job *lifecycle.Job) error {
 		return err
 	}
 	job.Written = true
+	if command.Action == "attach" && intent.MountPath != "" && liveRef != nil {
+		native, hasNative := job.Runtime.(rt.NativeControl)
+		guest, hasGuest := job.Runtime.(rt.NativeGuestControl)
+		if hasNative && hasGuest {
+			inventory, invErr := native.NativeInventory(ctx, *liveRef)
+			if invErr != nil {
+				return invErr
+			}
+			if _, mountErr := lifecycle.MountVerifiedSystemVolumes(ctx, guest, *liveRef, inventory, []volumes.Mount{{
+				AttachmentID: command.AttachmentID,
+				Path:         intent.MountPath,
+			}}); mountErr != nil {
+				// Keep the platform catalog synchronized with the Worker's committed attachment even if guest mount failed.
+				_ = job.StageApply(ctx, "volume_mount_failed", intent.VolumeID, func(ctx context.Context, tx *sql.Tx) error {
+					if err := volumes.Apply(ctx, tx, intent.VolumeRoute, intent.Name, consumerBinding.MachineID, consumerBinding.ID, command.AttachmentID, command.Action, receipt.Volume); err != nil {
+						return err
+					}
+					return volumes.SetMountPath(ctx, tx, command.AttachmentID, intent.MountPath)
+				})
+				return mountErr
+			}
+		}
+	}
 	return job.Done(ctx, registry.TransitionRequest{Result: lifecycle.JSON(receipt), Effect: registry.EffectApplied,
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
 			if err := volumes.Apply(ctx, tx, intent.VolumeRoute, intent.Name, consumerBinding.MachineID, consumerBinding.ID, command.AttachmentID, command.Action, receipt.Volume); err != nil {
 				return err
+			}
+			if command.Action == "attach" && intent.MountPath != "" {
+				if err := volumes.SetMountPath(ctx, tx, command.AttachmentID, intent.MountPath); err != nil {
+					return err
+				}
 			}
 			volume := receipt.Volume
 			return registry.AppendResourceEvent(ctx, tx, "operation", consumerBinding.MachineID, job.Op.ID, registry.ResourceEvent{

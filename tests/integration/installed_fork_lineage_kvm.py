@@ -85,7 +85,8 @@ def native(launch, endpoint, kind, operation_id, expected, parameters):
 def attached_volumes(launch, endpoint, reference):
     info = launch.http(endpoint, f"{launch.EXT}/instances/{reference['instance_id']}/inventory")
     return {entry["block"]["managed_attachment"]["device_id"]: entry["block"]["managed_attachment"]["volume_id"]
-            for entry in info["inventory"]["devices"] if entry.get("block")}
+            for entry in info["inventory"]["devices"]
+            if entry.get("block") and entry["block"].get("managed_attachment")}
 
 
 def graph(database, captures):

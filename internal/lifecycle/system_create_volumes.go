@@ -198,6 +198,48 @@ func (j *Job) mountSystemVolumes(ctx context.Context, ref rt.ExecutionRef, inven
 	return true, nil
 }
 
+// MountVerifiedSystemVolumes verifies and mounts the specified data volumes inside a running System guest.
+func MountVerifiedSystemVolumes(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef, inventory rt.NativeInventory, mounts []volumes.Mount) (bool, error) {
+	return mountVerifiedSystemVolumes(ctx, guest, ref, inventory, mounts)
+}
+
+// UnmountVerifiedSystemVolume cleanly unmounts a data volume inside a running System guest before live hot-detach.
+func UnmountVerifiedSystemVolume(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef, inventory rt.NativeInventory, attachmentID string) (bool, error) {
+	blocks := make([]*rt.NativeBlock, 0, len(inventory.Inventory.Devices))
+	for _, device := range inventory.Inventory.Devices {
+		if device.VirtioType == 2 && device.Block != nil {
+			blocks = append(blocks, device.Block)
+		}
+	}
+	index := slices.IndexFunc(blocks, func(block *rt.NativeBlock) bool {
+		a := block.ManagedAttachment
+		return a != nil && a.Role == "data" && a.AttachmentID == attachmentID && a.ExecutionEpoch == ref.ExecutionEpoch
+	})
+	if index < 1 || index > 25 {
+		return false, nil
+	}
+	exec := rt.ExecRequest{
+		Command: []string{"/bin/sh", "-ec", unmountSystemVolume, "unmount-volume",
+			fmt.Sprintf("/dev/vd%c", 'a'+index)},
+		TimeoutSeconds: 20,
+	}
+	result, err := guest.GuestExec(ctx, ref, exec)
+	if err != nil {
+		if workerclient.RetryDelivery(err) || errors.Is(err, rt.ErrNotFound) {
+			return true, err
+		}
+		return false, err
+	}
+	if result.ExitCode != 0 {
+		detail := strings.TrimSpace(string(result.Stderr))
+		if detail == "" {
+			detail = "volume is currently busy inside the guest"
+		}
+		return false, &Failure{Code: "VOLUME_MOUNT_BUSY", Message: fmt.Sprintf("could not unmount volume before detach: %s", detail)}
+	}
+	return false, nil
+}
+
 func mountVerifiedSystemVolumes(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef, inventory rt.NativeInventory, mounts []volumes.Mount) (bool, error) {
 	if len(mounts) == 0 {
 		return false, nil
@@ -239,11 +281,22 @@ func mountVerifiedSystemVolumes(ctx context.Context, guest rt.NativeGuestControl
 const mountSystemVolume = `
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 disk=$1 target=$2 mode=$3 bytes=$4
+# Allow a brief window after a live virtio-blk config-change IRQ for the guest kernel to refresh capacity.
+i=0
+while [ "$i" -lt 50 ]; do
+    if test -b "$disk" && test "$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)" = "$bytes"; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
 test -b "$disk" && test "$(blockdev --getsize64 "$disk")" = "$bytes" || { echo 'data disk identity differs' >&2; exit 1; }
 expected_ro=0
 test "$mode" != ro || expected_ro=1
 test "$(blockdev --getro "$disk")" = "$expected_ro" || { echo 'data disk access differs' >&2; exit 1; }
 test "$(realpath -m -- "$target")" = "$target" || { echo 'mount directory resolves through a symbolic link' >&2; exit 1; }
+blockdev --flushbufs "$disk" 2>/dev/null || true
+fresh_format=0
 fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
 if test -z "$fs"; then
     parts=$(lsblk -lnpo NAME,TYPE -- "$disk" | awk '$2 == "part" { print $1 }')
@@ -274,6 +327,7 @@ with open(path, "rb") as f:
 PY
         then
             mkfs.ext4 -qF -m 0 -E lazy_itable_init=1,lazy_journal_init=1 -- "$disk" >/dev/null
+            fresh_format=1
             fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
         fi
     fi
@@ -295,5 +349,23 @@ case "$mode:$fs" in
     ro:btrfs) options=ro,nologreplay ;;
 esac
 mount -t "$fs" -o "$options" -- "$disk" "$target"
+if test "$fresh_format" = 1 && id -u pock >/dev/null 2>&1; then
+    chown pock:pock "$target"
+fi
 findmnt -n --source "$disk" --mountpoint "$target" --options "$mode" >/dev/null
+`
+
+const unmountSystemVolume = `
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+disk=$1
+test -b "$disk" || exit 0
+targets=$(findmnt -rn -o SOURCE,TARGET | awk -v d="$disk" '$1 == d || index($1, d) == 1 { print $2 }')
+if test -n "$targets"; then
+    sync
+    printf '%s\n' "$targets" | while IFS= read -r mp; do
+        test -n "$mp" || continue
+        umount "$mp"
+    done
+fi
+blockdev --flushbufs "$disk" 2>/dev/null || true
 `

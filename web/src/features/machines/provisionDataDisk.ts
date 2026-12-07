@@ -18,7 +18,7 @@ function dataVolumeName(name: string) {
   return stem.slice(0, read).trimEnd() + "-data"
 }
 
-export async function provisionDataDisk(created: Operation, sizeGiB: number, start: boolean, actions: Actions,
+export async function provisionDataDisk(created: Operation, sizeGiB: number, mountPath: string, start: boolean, actions: Actions,
   report: (progress: DiskSetup) => void, signal: AbortSignal) {
   let machineID = created.machine_id
   let volumeID: string | undefined
@@ -54,7 +54,7 @@ export async function provisionDataDisk(created: Operation, sizeGiB: number, sta
   }
   const generation = machine.binding_generation
   await wait("attach", await actions.tracked(intent => api.attachVolume(machine.machine_id, {
-    volume_id: volume.volume_id, device_key: "data", mode: "rw", expected_volume_revision: volume.revision,
+    volume_id: volume.volume_id, device_key: "auto", mount_path: mountPath || "~/data", mode: "rw", expected_volume_revision: volume.revision,
   }, { generation, revision: machine.revision, intent, signal })))
   if (start) {
     show("start")
@@ -66,7 +66,7 @@ export async function provisionDataDisk(created: Operation, sizeGiB: number, sta
       throw new Error(t("The machine binding or power state changed before startup.", "启动前机器绑定或电源状态已变更。"))
     }
     const attached = await api.getVolume(volumeID, signal)
-    if (!attached.attachments?.some(lease => lease.device_key === "data" && lease.mode === "rw" && lease.state === "reserved")) {
+    if (!attached.attachments?.some(lease => lease.mode === "rw" && lease.state === "reserved")) {
       throw new Error(t("The data disk is no longer reserved for startup.", "启动前无法确认数据盘的连接状态。"))
     }
     await wait("start", await actions.tracked(intent => api.changePower(machine.machine_id, "start",

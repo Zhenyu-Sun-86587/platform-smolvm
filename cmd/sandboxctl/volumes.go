@@ -92,11 +92,11 @@ func (c *client) volumeSnapshots() *cobra.Command {
 }
 
 func (c *client) volumeAttachments() *cobra.Command {
-	group := &cobra.Command{Use: "attachments", Short: "Manage offline volume attachments"}
+	group := &cobra.Command{Use: "attachments", Short: "Manage volume attachments (supports live hot-attach/detach on running System machines)"}
 	group.AddCommand(c.list("list MACHINE", "volume-attachments", true))
-	var mode, snapshot, fork, capture string
+	var mode, snapshot, fork, capture, mountPath string
 	var attachRevision, detachRevision int64
-	attach := sub("attach MACHINE VOLUME DEVICE", "Reserve a volume on a stopped machine", cobra.ExactArgs(3), func(cmd *cobra.Command, args []string) error {
+	attach := sub("attach MACHINE VOLUME [DEVICE]", "Attach a volume to a stopped or running machine", cobra.RangeArgs(2, 3), func(cmd *cobra.Command, args []string) error {
 		id, err := c.machineID(cmd.Context(), args[0])
 		if err != nil {
 			return err
@@ -105,16 +105,24 @@ func (c *client) volumeAttachments() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		scope["volume_id"], scope["device_key"], scope["mode"] = args[1], args[2], mode
+		device := "auto"
+		if len(args) == 3 && args[2] != "" {
+			device = args[2]
+		}
+		scope["volume_id"], scope["device_key"], scope["mode"] = args[1], device, mode
 		scope["snapshot_id"], scope["fork_policy"], scope["capture_policy"] = snapshot, fork, capture
+		if mountPath != "" {
+			scope["mount_path"] = mountPath
+		}
 		return c.mutation(cmd, "POST", res("machines", id)+"/volume-attachments", scope, revision)
 	})
+	attach.Flags().StringVar(&mountPath, "mount-path", "", "Auto-mount directory inside the guest (e.g. ~/data or /home/pock/data)")
 	attach.Flags().StringVar(&mode, "mode", "rw", "Volume access mode")
 	attach.Flags().StringVar(&snapshot, "snapshot", "", "Immutable snapshot ID for read-only access")
 	attach.Flags().StringVar(&fork, "fork-policy", "", "Fork policy for the attachment")
 	attach.Flags().StringVar(&capture, "capture-policy", "include", "Capture policy for the attachment")
 	attach.Flags().Int64Var(&attachRevision, "volume-revision", 0, "Original volume revision for replay")
-	detach := sub("detach MACHINE VOLUME ATTACHMENT", "Remove a volume from a stopped machine", cobra.ExactArgs(3), func(cmd *cobra.Command, args []string) error {
+	detach := sub("detach MACHINE VOLUME ATTACHMENT", "Detach a volume from a stopped or running machine", cobra.ExactArgs(3), func(cmd *cobra.Command, args []string) error {
 		scope, revision, err := c.attachmentScope(cmd.Context(), args[0], args[1], detachRevision)
 		if err != nil {
 			return err

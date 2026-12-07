@@ -909,7 +909,8 @@ def verify_volume_after_retirement(platform, volume, child_ref):
 def saved_wake_failure_case(platform, source, ref, *, exact_only=False):
     def root_volume(execution):
         inventory = platform.native(f"/instances/{execution['instance_id']}/inventory")
-        attachments = [d["block"]["managed_attachment"] for d in inventory["inventory"]["devices"] if d.get("block")]
+        attachments = [d["block"]["managed_attachment"] for d in inventory["inventory"]["devices"]
+                       if d.get("block") and d["block"].get("managed_attachment")]
         root, = [a for a in attachments if a["role"] == "root"]
         assert root["volume_id"] and root["execution_epoch"] == execution["execution_epoch"], root
         return root["volume_id"]

@@ -1,4 +1,4 @@
-import{G as u,H as f,t as k}from"./console.module-3Lox2H_R.js";const h="pock",n="/home/"+h,s=n+"/workspace";async function $(o){for(const t of[s,n])try{return{path:t,page:await o(t)}}catch(e){if(!(e instanceof u)||e.code!=="NOT_FOUND"&&e.code!=="FILE_NOT_FOUND"&&e.code!=="ENOENT"&&e.code!=="GUEST_LIST_FAILED"&&e.detail?.file_code!=="ENOENT")throw e}return{path:"/",page:await o("/")}}const r=String.raw`set -eu
+import{G as u,H as f,t as k}from"./console.module-puk5WId8.js";const h="pock",n="/home/"+h,s=n+"/workspace";async function $(o){for(const t of[s,n])try{return{path:t,page:await o(t)}}catch(e){if(!(e instanceof u)||e.code!=="NOT_FOUND"&&e.code!=="FILE_NOT_FOUND"&&e.code!=="ENOENT"&&e.code!=="GUEST_LIST_FAILED"&&e.detail?.file_code!=="ENOENT")throw e}return{path:"/",page:await o("/")}}const r=String.raw`set -eu
 export HOME=${n}
 SHELL=/bin/bash
 if [ ! -x "$SHELL" ]; then SHELL=/bin/sh; fi
