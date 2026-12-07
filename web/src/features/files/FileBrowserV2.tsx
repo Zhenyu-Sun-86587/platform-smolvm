@@ -37,7 +37,7 @@ type Dialog =
   | { kind: "rename"; item: FileEntry }
   | { kind: "remove"; entries: FileEntry[] }
   | { kind: "overwrite"; entries: string[]; jobs: Job[] }
-  | { kind: "text"; item: FileEntry; contents: string; editable: boolean }
+  | { kind: "text"; item: FileEntry; contents: string; baseSha256?: string; conflict?: boolean; editable: boolean }
 
 const emptySelection = (): RowSelection => ({ keys: new Set() })
 const rowKey = (entry: FileEntry) => filePathKey(entryPath(entry))
@@ -58,10 +58,14 @@ function absolutePath(path: string) {
 
 function isMissing(error: unknown) { return error instanceof PlatformError && error.code === "NOT_FOUND" }
 
-async function textContent(response: Response, max: number) {
-  if (!response.body) return ""
+async function textContent(response: Response, max: number, signal?: AbortSignal) {
+  const { fileDigest } = await import("./digest")
+  if (!response.body) {
+    return { contents: "", sha256: await fileDigest(new Blob([]), signal) }
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder("utf-8", { fatal: true })
+  const chunks: Uint8Array<ArrayBuffer>[] = []
   let content = ""
   let size = 0
   try {
@@ -70,13 +74,15 @@ async function textContent(response: Response, max: number) {
       if (next.done) break
       size += next.value.byteLength
       if (size > max) throw new Error(t("This file exceeds the text preview limit."))
+      chunks.push(new Uint8Array(next.value))
       content += decoder.decode(next.value, { stream: true })
     }
     content += decoder.decode()
     if (Array.from(content).some(char => char.charCodeAt(0) < 32 && !"\t\r\n".includes(char))) {
       throw new Error(t("Download this binary file to inspect its contents."))
     }
-    return content
+    const sha256 = await fileDigest(new Blob(chunks), signal)
+    return { contents: content, sha256 }
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -500,9 +506,9 @@ export function FileBrowserV2({ machine, capability, saved }: {
     setProblem(undefined)
     void checkLiveExecution(request.signal)
       .then(() => fileSystem.read(id, entryPath(item), viewOptions(request.signal)))
-      .then(res => textContent(res, 1024 ** 2)).then(contents => {
+      .then(res => textContent(res, 1024 ** 2, request.signal)).then(({ contents, sha256 }) => {
       request.signal.throwIfAborted()
-      setDialog({ kind: "text", item, contents, editable: editable && supports("write") })
+      setDialog({ kind: "text", item, contents, baseSha256: sha256, editable: editable && supports("write") })
     }).catch(error => {
       if (!request.signal.aborted) setProblem(error)
     }).finally(() => {
@@ -557,18 +563,51 @@ export function FileBrowserV2({ machine, capability, saved }: {
         return
       case "text": {
         if (!dialog.editable) { setDialog(undefined); return }
-        const source = entryPath(dialog.item)
-        const body = new Blob([String(form.get("contents") ?? "")])
-        void run([{ label: pathLabel(source), run: async (intent, revision, signal, sent) => {
-          const { fileDigest } = await import("./digest")
-          const sha256 = await fileDigest(body, signal)
-          sent()
-          const receipt = await fileSystem.write(id, source, body, { intent, revision, signal, sha256, overwrite: "replace" })
-          if (receipt.state === "completed" && (receipt.bytes !== body.size || receipt.sha256 !== sha256)) {
-            throw new Error("The upload receipt did not match the submitted file. Check the saved bytes before writing again.")
-          }
-          return receipt
-        } }])
+        void saveTextFile(dialog, String(form.get("contents") ?? ""), false)
+      }
+    }
+  }
+
+  async function saveTextFile(current: Extract<Dialog, { kind: "text" }>, contents: string, forceOverwrite: boolean) {
+    if (queue.current || busy || !editable) return
+    const source = entryPath(current.item)
+    const body = new Blob([contents])
+    const pending: Queue = { control: new AbortController(), sent: false }
+    const signal = pending.control.signal
+    queue.current = pending
+    setExecuting(true)
+    setProblem(undefined)
+    try {
+      const latest = await checkLiveExecution(signal)
+      if (!latest) return
+      requireCurrent()
+      const intent = await api.intent(signal)
+      pending.id = intent.key
+      const { fileDigest } = await import("./digest")
+      const sha256 = await fileDigest(body, signal)
+      pending.sent = true
+      const receipt = await fileSystem.write(id, source, body, {
+        intent, revision: latest.revision, signal, sha256, overwrite: "replace",
+        ...(forceOverwrite || !current.baseSha256 ? {} : { expectedSha256: current.baseSha256 }),
+      })
+      if (receipt.state === "completed" && (receipt.bytes !== body.size || receipt.sha256 !== sha256)) {
+        throw new Error("The upload receipt did not match the submitted file. Check the saved bytes before writing again.")
+      }
+      setDialog(undefined)
+      setOutcomes([{ label: pathLabel(source), state: receipt.state, receipt }])
+      void inspect(directory, undefined, true)
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof PlatformError && error.code === "FILE_CONFLICT") {
+        setDialog({ ...current, contents, conflict: true })
+        setProblem(error)
+        return
+      }
+      setProblem(error)
+    } finally {
+      if (queue.current === pending) {
+        queue.current = undefined
+        setExecuting(false)
       }
     }
   }
@@ -772,14 +811,24 @@ export function FileBrowserV2({ machine, capability, saved }: {
           <p>{t("Replace these files or directories, including the existing directory contents.")}</p>
           <ul>{dialog.entries.map(entry => <li key={entry}>{entry}</li>)}</ul>
         </>}
-        {dialog?.kind === "text" && <label className="field"><span>{dialog.item.path}</span>
-          <textarea name="contents" defaultValue={dialog.contents} rows={12} readOnly={!dialog.editable}/>
-        </label>}
+        {dialog?.kind === "text" && <>
+          {dialog.conflict && <div className="callout" role="alert">
+            <strong>{t("File changed on machine", "文件已在机器上被修改")}</strong>
+            <span>{t("This file changed after you opened it. Your edits are preserved below; review or choose Force overwrite to replace it.", "打开后此文件已在机器上发生变更。你的编辑内容已保留在下方；可检查后再决定是否强制覆盖。")}</span>
+          </div>}
+          <label className="field"><span>{dialog.item.path}</span>
+            <textarea name="contents" value={dialog.contents} onChange={event => setDialog({ ...dialog, contents: event.target.value })} rows={12} readOnly={!dialog.editable}/>
+          </label>
+        </>}
         <Callout error={problem} />
         <div className={styles.actions}>
           <Button disabled={executing} onClick={() => setDialog(undefined)}>
             {dialog?.kind === "text" && !dialog.editable ? t("Close") : t("Cancel")}
           </Button>
+          {dialog?.kind === "text" && dialog.editable && dialog.conflict && <Button variant="secondary" disabled={executing}
+            onClick={() => void saveTextFile(dialog, dialog.contents, true)}>
+            {t("Force overwrite", "强制覆盖")}
+          </Button>}
           {(dialog?.kind !== "text" || dialog.editable) && <Button type="submit" variant="primary" disabled={executing}>
             {dialog?.kind === "mkdir" ? t("Create") : dialog?.kind === "remove" ? t("Delete") : dialog?.kind === "overwrite" ? t("Replace") : t("Save")}
           </Button>}

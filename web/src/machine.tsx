@@ -532,14 +532,21 @@ export function Services({ machine, actions, revision, openWeb }: Context & { op
     title: current ? t("Edit service", "编辑服务") : t("Create service", "创建服务"), submit: current ? t("Save", "保存") : t("Create", "创建"),
     fields: [
       { name: "name", label: t("Name", "名称"), value: current?.name, required: true },
-      { name: "protocol", label: t("Protocol", "协议"), value: current?.protocol ?? defaultProtocol, options: ["http", "https", "ssh", "tcp-mtls", ...(machine.boot_mode === "system" ? ["vnc"] : [])].map(value => ({ value })) },
+      ...(current ? [{
+        name: "protocol", label: t("Protocol", "协议"), value: current.protocol,
+        options: [{ value: current.protocol }],
+        note: t("Protocol is immutable; create a new service to use a different protocol.", "协议不可更改；如需更换协议，请新建服务。"),
+      }] : [{
+        name: "protocol", label: t("Protocol", "协议"), value: defaultProtocol,
+        options: ["http", "https", "ssh", "tcp-mtls", ...(machine.boot_mode === "system" ? ["vnc"] : [])].map(value => ({ value })),
+      }]),
       { name: "guest_port", label: t("Guest port", "客户机端口"), type: "number", value: current?.guest_port ?? (defaultProtocol === "ssh" ? 22 : 8080), min: 1, required: true },
       { name: "readiness", label: t("Readiness probe", "就绪探测"), value: readiness(current)?.type ?? "tcp", options: [{ value: "tcp", label: t("TCP connection", "TCP 连接") }, { value: "http", label: t("HTTP response", "HTTP 响应") }] },
       { name: "health_path", label: t("HTTP health path", "HTTP 健康检查路径"), value: readiness(current)?.path ?? "/" },
       { name: "health_status", label: t("Expected HTTP status", "预期 HTTP 状态码"), type: "number", min: 100, value: readiness(current)?.expected_status ?? 200 }
     ],
     act: form => actions.mutate(current ? service(current.service_id) : path, {
-      name: str(form, "name"), protocol: str(form, "protocol"), guest_port: num(form, "guest_port"),
+      name: str(form, "name"), ...(current ? {} : { protocol: str(form, "protocol") }), guest_port: num(form, "guest_port"),
       ...(current ? {} : { expected_generation: machine.binding_generation }),
       readiness: str(form, "readiness") === "http"
         ? { type: "http", path: str(form, "health_path"), expected_status: num(form, "health_status") }
@@ -679,7 +686,7 @@ function MachineCheckpoints({ machine, actions, revision }: Context) {
       <div><strong>{friendlyText(item.label) || t("Checkpoint", "检查点")}</strong><small>{time(item.created_at)}</small></div>
       <State value={item.state} />
       <div className="actions">
-        <Button size="sm" variant="outline" disabled={item.state !== "ready" || Boolean(machine.operation_id)} onClick={() => change(item, true)}>{t("Rollback", "回滚")}</Button>
+        <Button size="sm" variant="outline" disabled={item.state !== "ready" || Boolean(machine.operation_id) || Boolean(block)} title={block} onClick={() => change(item, true)}>{t("Rollback", "回滚")}</Button>
         <Button size="sm" variant="outline" disabled={item.state !== "ready"} onClick={() => change(item, false)}>{t("Delete", "删除")}</Button>
       </div>
     </div>)}</div>}
@@ -704,7 +711,7 @@ function captureMachine(machine: Machine, actions: Actions, vm: boolean) {
       const managed = managedAvailable && form.has("managed_automations")
       const operation = await actions.mutate(machinePath(machine.machine_id) + "/snapshots", {
         label: str(form, "label"), expected_generation: machine.binding_generation,
-        ...(vm ? { capture_mode: "vm", ...(managed ? { managed_automations: true } : {}) } : { purpose: str(form, "purpose") }),
+        ...(vm ? { capture_mode: "vm", ...(managedAvailable ? { managed_automations: Boolean(managed) } : {}) } : { purpose: str(form, "purpose") }),
       }, { revision: machine.revision })
       return managed ? rememberManagedSnapshot(operation) : operation
     },

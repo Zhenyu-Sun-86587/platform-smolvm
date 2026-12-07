@@ -143,7 +143,7 @@ type RuntimeProfile struct {
 // LaunchNetwork resolves a public selection against this runtime's reported topology.
 // Older nodes can still place cold launches when their sample omits the route domain.
 func (p RuntimeProfile) LaunchNetwork(selection *rt.LaunchNetwork) (*rt.LaunchNetwork, bool) {
-	if selection == nil && p.DefaultNetwork == "" {
+	if (selection == nil || selection.NetworkID == "") && p.DefaultNetwork == "" {
 		return nil, true
 	}
 	id, mode := p.DefaultNetwork, rt.NativeNetwork

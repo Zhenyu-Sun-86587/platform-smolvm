@@ -173,9 +173,6 @@ func SummarizeCapture(s Snapshot) CaptureSummary {
 		summary.Configuration.ReasonCode = "CAPTURE_CONFIGURATION_UNVERIFIED"
 	}
 	summary.VerifiedAt = s.Closure
-	if s.State == "ready" && s.Closure != nil {
-		summary.RestorePolicies = []rt.VolumeRestorePolicy{rt.RestoreCloneConflicts, rt.RestoreExact}
-	}
 	if scope := metadata.Scope; scope != nil && scope.CaptureID == s.VM.RuntimeCaptureID && scope.ManifestDigest == s.Hash && s.Hash != "" {
 		if scope.RAMBytes > 0 {
 			summary.RAM, summary.RAMBytes = "included", &scope.RAMBytes
@@ -183,6 +180,20 @@ func SummarizeCapture(s Snapshot) CaptureSummary {
 		summary.Disks = scope.Disks
 		if summary.RAMBytes != nil && len(summary.Disks) != 0 {
 			summary.ReasonCode = ""
+		}
+	}
+	if s.State == "ready" && s.Closure != nil {
+		hasWritableDisk := false
+		for _, d := range summary.Disks {
+			if !d.ReadOnly {
+				hasWritableDisk = true
+				break
+			}
+		}
+		if hasWritableDisk && s.CaptureMode != "hibernate" {
+			summary.RestorePolicies = []rt.VolumeRestorePolicy{rt.RestoreCloneConflicts}
+		} else {
+			summary.RestorePolicies = []rt.VolumeRestorePolicy{rt.RestoreCloneConflicts, rt.RestoreExact}
 		}
 	}
 	return summary

@@ -57,7 +57,9 @@ export function DeviceAuthorization({ id, code }: { id: string; code: string }) 
       <Brand />
       <span className={styles.check} aria-hidden="true">✓</span>
       <h1>{t("Device authorized", "设备已授权")}</h1>
-      <p role="status">{t("You can return to your terminal. The CLI is now signed in.", "你可以返回终端，CLI 已完成登录。")}</p>
+      <p role="status">{request.state === "consumed"
+        ? t("You can return to your terminal. The CLI is now signed in.", "你可以返回终端，CLI 已完成登录。")
+        : t("Approval recorded. Return to your terminal to finish sign-in.", "已批准授权，请返回终端确认并完成登录。")}</p>
       <a href="#/dashboard">{t("Open the console", "打开控制台")}</a>
     </section></main>
   }

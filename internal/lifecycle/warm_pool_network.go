@@ -33,7 +33,7 @@ func (e *Engine) WarmPoolNetwork(ctx context.Context, q interface {
 		return nil, err
 	}
 	var selection *rt.LaunchNetwork
-	if id != "" {
+	if id != "" || mode != "" {
 		selection = &rt.LaunchNetwork{NetworkID: id, Mode: mode}
 	}
 	for _, p := range sample.Profiles {

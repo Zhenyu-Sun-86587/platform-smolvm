@@ -508,7 +508,8 @@ func (s *Server) prepareManagedAutomationTask(ctx context.Context, binding regis
 			return nil, registry.ErrGeneration
 		}
 		if job.ScriptContent != "" {
-			if err := s.stageAutomationScript(ctx, binding, job); err != nil {
+			allowOverwrite := strings.HasPrefix(job.EntryPath, automationManagedDir+"/")
+			if err := s.stageAutomationScript(ctx, binding, job, allowOverwrite); err != nil {
 				return nil, err
 			}
 		}

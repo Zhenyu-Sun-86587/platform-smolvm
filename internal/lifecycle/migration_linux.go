@@ -11,6 +11,7 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	wc "sandbox-platform/internal/runtime/workerclient"
+	"sandbox-platform/internal/volumes"
 )
 
 const (
@@ -591,7 +592,29 @@ func (d *migrationDriver) verifyFreshGuest(ctx context.Context) error {
 		return err
 	}
 	if guest, ok := d.target.(rt.NativeGuestControl); ok {
-		return guest.GuestPing(ctx, d.record.Ticket.Target.Execution)
+		if err := guest.GuestPing(ctx, d.record.Ticket.Target.Execution); err != nil {
+			return err
+		}
+		if d.record.Ticket.Mode == rt.MigrationCold {
+			mounts, err := volumes.BindingMounts(ctx, d.engine.DB.ReadDB(), machine.CurrentBinding.ID)
+			if err != nil {
+				return err
+			}
+			if len(mounts) > 0 {
+				native, ok := d.target.(rt.NativeControl)
+				if !ok {
+					return rt.ErrUnsupported
+				}
+				inventory, err := native.NativeInventory(ctx, d.record.Ticket.Target.Execution)
+				if err != nil {
+					return err
+				}
+				if _, err := mountVerifiedSystemVolumes(ctx, guest, d.record.Ticket.Target.Execution, inventory, mounts); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	return rt.ErrUnsupported
 }

@@ -14,6 +14,7 @@ import (
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
 	"sandbox-platform/internal/snapshots"
+	"sandbox-platform/internal/volumes"
 )
 
 const machineBackupURL = "/v1/machines/{machine}/backups"
@@ -140,6 +141,7 @@ type machineBackupRequest struct {
 	Kind               string `json:"kind"`
 	ExpectedGeneration int64  `json:"expected_generation"`
 	Purpose            string `json:"purpose"`
+	ManagedAutomations *bool  `json:"managed_automations,omitempty"`
 }
 
 func (s *Server) triggerMachineBackup(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
@@ -194,7 +196,8 @@ func machineBackupID(opID string) string { return "backup_" + opID }
 
 func (s *Server) acceptMachineBackup(ctx context.Context, env registry.MutationRequest, machine string, revision, generation int64,
 	now time.Time, schedule *scheduledMachineBackup) (registry.Operation, error) {
-	body := machineBackupRequest{Kind: machineBackupFull, ExpectedGeneration: generation, Purpose: "recovery"}
+	managedAutomations := false
+	body := machineBackupRequest{Kind: machineBackupFull, ExpectedGeneration: generation, Purpose: "recovery", ManagedAutomations: &managedAutomations}
 	trigger := "manual"
 	if schedule != nil {
 		trigger = "schedule"
@@ -229,6 +232,37 @@ func (s *Server) backupOperationAdmission(ctx context.Context, env registry.Muta
 		return err
 	}
 	return s.machineStatePointProfile(ctx, machine, kind)
+}
+
+func (s *Server) rejectRollbackWithWritableProductVolumes(ctx context.Context, machine string, policy rt.VolumeRestorePolicy) error {
+	if policy != rt.RestoreCloneConflicts {
+		return nil
+	}
+	m, err := s.DB.GetMachine(ctx, machine)
+	if err != nil || m.CurrentBinding == nil {
+		return err
+	}
+	b := *m.CurrentBinding
+	if b.RuntimeInstanceID == "" || b.RuntimeBundleID == "" || b.RuntimeInstanceObjectID == "" {
+		return nil
+	}
+	disks, err := volumes.LaunchDisks(ctx, s.DB.ReadDB(), machine, b.RuntimeInstanceObjectID,
+		rt.VolumeRoute{RuntimeInstanceID: b.RuntimeInstanceID, RuntimeBundleID: b.RuntimeBundleID})
+	if err != nil {
+		if errors.Is(err, registry.ErrConflict) {
+			return nil
+		}
+		return err
+	}
+	for _, disk := range disks {
+		if !disk.ReadOnly {
+			return &lifecycle.Failure{
+				Code:    "VOLUME_ROLLBACK_UNSUPPORTED",
+				Message: "in-place rollback with attached writable volumes requires restoring to a new machine or detaching writable volumes first",
+			}
+		}
+	}
+	return nil
 }
 
 func writeMachineBackupOperation(w http.ResponseWriter, op registry.Operation) error {
@@ -279,6 +313,9 @@ func (s *Server) restoreMachineBackup(w http.ResponseWriter, r *http.Request, p 
 		Confirm             bool                   `json:"confirm"`
 	}{item.SnapshotID, body.ExpectedGeneration, rt.RestoreCloneConflicts, id, body.Confirm}
 	if err := s.backupOperationAdmission(r.Context(), envelope(r, p, request), machine, rt.VMRollback); err != nil {
+		return err
+	}
+	if err := s.rejectRollbackWithWritableProductVolumes(r.Context(), machine, request.VolumeRestorePolicy); err != nil {
 		return err
 	}
 	return s.accept(w, r, p, request, registry.AcceptRequest{

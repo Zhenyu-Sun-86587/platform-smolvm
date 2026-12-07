@@ -78,6 +78,8 @@ export interface FileMutationOptions {
 }
 export interface FileWriteOptions extends FileMutationOptions {
     sha256: string;
+    /** Optional current SHA-256 for optimistic concurrency on live single-file replace. */
+    expectedSha256?: string;
     size?: number;
     follow?: boolean;
     /** Active desktop viewer for publishing a drop to the graphical account. */

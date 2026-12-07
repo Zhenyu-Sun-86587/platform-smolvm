@@ -31,7 +31,7 @@ import { memoryForkBackendLabel, memoryForkProfileLabel } from "./memory-fork"
 export type SystemTab = "operations" | "settings" | "diagnostics" | "templates" | "backups" | "api-keys"
   | "agents" | "domains" | "environment"
 type Props = { tab: SystemTab; machines?: Machine[]; id?: string; actions: Actions; revision: number; operationIds: string[]; create?: boolean;
-  platformBackupAccess?: boolean; organizationBackupAccess?: boolean }
+  platformAdmin?: boolean; platformBackupAccess?: boolean; organizationBackupAccess?: boolean }
 
 const systemPages = () => ({
   operations: { title: t("Operations", "操作"), Icon: FileClock, description: t("Inspect platform operations, results, and recovery.", "查看平台操作、执行结果和恢复进度。") },
@@ -106,13 +106,20 @@ function Workers({ actions, revision }: Pick<Props, "actions" | "revision">) {
           {level && level !== "unknown" && <span className={`state ${pressureTone(level)}`} title={t("Host pressure level", "主机压力等级")}><i aria-hidden="true" />{t("Pressure", "资源压力")} · {label(level)}</span>}
           {worker.desired_mode !== "active" && <span>{label(worker.maintenance.phase)}</span>}
           {budget?.memory_oversubscribed && <span className="state info"><i aria-hidden="true" />{t("Memory oversubscribed", "内存超配")}</span>}
-          {!local && <Button variant="secondary" onClick={() => actions.dialog({
-            title: t("Worker maintenance", "工作节点维护"), submit: t("Apply", "应用"), fields: [
-              {name: "mode", label: t("Desired mode", "目标模式"), value: worker.desired_mode, options: ["active", "cordoned", "draining"].map(value => ({value, label: label(value)}))},
-              {name: "reason", label: t("Reason", "原因"), required: true},
-            ], act: form => actions.mutate("workers/" + segment(worker.worker_id) + "/maintenance",
-              {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
-          })}>{t("Change mode", "更改模式")}</Button>}
+          {!local && <Button variant="secondary" onClick={() => {
+            const allowed = worker.desired_mode === "active"
+              ? ["cordoned"]
+              : worker.desired_mode === "cordoned"
+                ? ["active", "draining"]
+                : ["cordoned", "active"]
+            actions.dialog({
+              title: t("Worker maintenance", "工作节点维护"), submit: t("Apply", "应用"), fields: [
+                {name: "mode", label: t("Desired mode", "目标模式"), value: allowed[0], options: allowed.map(value => ({value, label: label(value)}))},
+                {name: "reason", label: t("Reason", "原因"), required: true},
+              ], act: form => actions.mutate("workers/" + segment(worker.worker_id) + "/maintenance",
+                {mode: str(form, "mode"), reason: str(form, "reason")}, {method:"PATCH", revision:worker.revision}),
+            })
+          }}>{t("Change mode", "更改模式")}</Button>}
         </div>
         <WorkerCapacity worker={worker} />
         {budget && <details className="disclosure">
@@ -345,18 +352,13 @@ function bootLabel(mode?: unknown) {
   return typeof mode === "string" ? mode : "—"
 }
 
-function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "revision" | "machines">) {
+function Diagnostics({ actions, revision }: Pick<Props, "actions" | "revision" | "machines">) {
   const status = useRemote<Control>("control", revision)
   const profiles = useCollection<RuntimeProfile>("runtime-profiles", revision)
   const metrics = useRemote<SystemMetrics>("system/metrics", revision)
   const availability = metricAvailability(metrics.data)
   const measured = (value?: number) => availability !== "unknown" && availability !== "unavailable" ? metricNumber(value) : undefined
   const diagnostic = useRemote<Record<string, unknown>>("system/diagnostics", revision)
-  const [machineId, setMachineId] = useState("")
-  const recent = useRemote<Page<Operation>>("operations?limit=100", revision)
-  const [operationId, setOperationId] = useState("")
-  const [filter, setFilter] = useState("")
-  const focused = useRemote<Record<string, unknown>>(filter ? "system/diagnostics?" + filter : "", revision)
   const control = status.data
   return <>
     <Section title={t("Control status", "控制服务状态")}><Callout error={status.error} />
@@ -409,43 +411,15 @@ function Diagnostics({ actions, revision, machines }: Pick<Props, "actions" | "r
       <ul>{Object.entries(metrics.data.issues).map(([field, issue]) => <li key={field}><strong>{label(field)}</strong> · {friendlyText(issue.message)}</li>)}</ul>
     </details>}
     <Section title={t("Diagnostics", "诊断")}>
-      <form className="field-actions" onSubmit={event => {
-        event.preventDefault()
-        const filters = new URLSearchParams()
-        const form = new FormData(event.currentTarget)
-        if (machineId) filters.set("machine_id", machineId === "custom" ? str(form, "machine_ref").trim() : machineId)
-        if (operationId) filters.set("operation_id", operationId === "custom" ? str(form, "operation_ref").trim() : operationId)
-        setFilter(filters.toString())
-      }}>
-        <label className="field">{t("Machine", "机器")}
-          <select value={machineId} onChange={event => { setMachineId(event.target.value); setOperationId("") }}>
-            <option value="">{t("All machines", "全部机器")}</option>
-            {machines?.map(machine => <option key={machine.machine_id} value={machine.machine_id}>{machine.name}</option>)}
-            <option value="custom">{t("Enter a machine reference…", "输入机器标识…")}</option>
-          </select>
-        </label>
-        {machineId === "custom" && <label className="field">{t("Machine reference", "机器标识")}<input name="machine_ref" required autoComplete="off" /></label>}
-        <label className="field">{t("Operation", "操作")}
-          <select value={operationId} onChange={event => setOperationId(event.target.value)}>
-            <option value="">{t("All operations", "全部操作")}</option>
-            {recent.data?.items.filter(op => !machineId || op.machine_id === machineId || op.source_machine_id === machineId)
-              .map(op => <option key={op.operation_id} value={op.operation_id}>
-                {operationAction(op.kind)} · {operationTarget(machines, op.machine_id ?? op.source_machine_id)} · {time(op.created_at)}
-              </option>)}
-            <option value="custom">{t("Enter an operation reference…", "输入操作标识…")}</option>
-          </select>
-        </label>
-        {operationId === "custom" && <label className="field">{t("Operation reference", "操作标识")}<input name="operation_ref" required autoComplete="off" /></label>}
-        <button>{t("Filter", "筛选")}</button>
-      </form>
-      <Callout error={filter ? focused.error : diagnostic.error} />
-      <details className="disclosure"><summary>{t("Diagnostic report", "诊断报告")}</summary><Records value={filter ? focused.data : diagnostic.data} /></details>
+      <Callout error={diagnostic.error} />
+      <details className="disclosure"><summary>{t("Diagnostic report", "诊断报告")}</summary><Records value={diagnostic.data} /></details>
     </Section>
   </>
 }
 
 type Template = { spec?: { boot_mode?: string; managed_ssh?: boolean; desktop_profile?: string }; id?: string; template_id?: string; name: string; version: number; image_digest: string; guest_release?: string; [key: string]: unknown }
-function Templates({ actions, revision, id }: Omit<Props, "tab">) {
+function Templates({ actions, revision, id, platformAdmin }: Omit<Props, "tab">) {
+  const canManage = Boolean(platformAdmin)
   const list = useCollection<Template>("templates", revision)
   type Pool = { items: (WarmPoolStatus & { target_ready?: number })[]; revision?: number }
   const [pool, setPool] = useState<Pool>()
@@ -510,7 +484,7 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
     submit: t("Drain", "清空"), destructive: true, act: () => request("drain", slot),
   })
   return <>
-    <Section title={t("Instant start", "快速启动")} actions={pool?.items.length ? <>
+    <Section title={t("Instant start", "快速启动")} actions={canManage && pool?.items.length ? <>
       <button disabled={!!pending} onClick={() => warm()}>{t("Warm all", "全部预热")}</button>
       <button disabled={!!pending} onClick={() => drain()}>{t("Drain all", "全部清空")}</button>
     </> : undefined}>
@@ -520,9 +494,9 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
         t(receipt === "warm" ? "Warm request accepted." : "Drain request accepted.")}</p>}
       <p>{t("Keep spare machines ready so new machines can start faster.", "提前准备空闲机器，新建时可更快进入系统。")}</p>
       <WarmPoolProfiles templates={list.items} slots={pool?.items} configRevision={pool?.revision} revision={revision}
-        actions={actions} focus={id === "warm-pool"} busy={!!pending} warm={warm} drain={drain} />
+        actions={actions} focus={id === "warm-pool"} busy={!!pending} canManage={canManage} warm={warm} drain={drain} />
     </Section>
-    <Section title={t("Template versions", "模板版本")} actions={<button className="primary" onClick={() => actions.dialog({
+    <Section title={t("Template versions", "模板版本")} actions={canManage ? <button className="primary" onClick={() => actions.dialog({
     title: t("Register template", "注册模板"),
     fields: [
       { name: "template_id", label: t("Template ID", "模板 ID"), required: true },
@@ -533,7 +507,7 @@ function Templates({ actions, revision, id }: Omit<Props, "tab">) {
     act: form => actions.mutate("templates", {
       template_id: str(form, "template_id"), name: str(form, "name"), version: num(form, "version"), image_digest: str(form, "image_digest")
     })
-  })}>{t("Register template", "注册模板")}</button>}>
+  })}>{t("Register template", "注册模板")}</button> : undefined}>
     <Callout error={list.error} />
     {!list.items && !list.error && <p role="status">{t("Loading templates…", "正在加载模板…")}</p>}
     {list.items?.length === 0 && <EmptyState icon={<Layers3 size={18} />} title={t("No templates yet", "暂无模板")}

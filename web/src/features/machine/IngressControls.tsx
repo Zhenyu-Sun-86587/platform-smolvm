@@ -16,8 +16,15 @@ type DomainProps = {
 export function IngressControls({ machineID, state, actions, refresh, openDomain }: DomainProps & { refresh: () => void }) {
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
+  const [botEdited, setBotEdited] = useState(false)
+  const [botRevision, setBotRevision] = useState(state.settings.revision)
   const [rawPort, setRawPort] = useState("")
   const [rawMode, setRawMode] = useState("tcp")
+  const [editingRawPort, setEditingRawPort] = useState<number>()
+  if (botRevision !== state.settings.revision) {
+    setBotRevision(state.settings.revision)
+    setBotEdited(false)
+  }
   const path = machineIngressPath(machineID)
   const change = async (action: () => Promise<unknown>) => {
     setBusy(true)
@@ -45,17 +52,21 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
       https_protocol: mode === "manual" ? form.get("protocol") as IngressSettings["https_protocol"] : "",
       ssh_enabled: form.get("ssh") === "on",
     }
-    if (state.bot_protection_available || form.get("bot") === "off") {
+    if (botEdited && (state.bot_protection_available || form.get("bot") === "off")) {
       body.bot_protection = form.get("bot") as IngressSettings["bot_protection"]
     }
     void change(() => actions.mutate(path + "/settings", body, { method: "PUT", revision: state.settings.revision }))
   }
   const submitRaw = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const port = Number(rawPort)
+    const port = editingRawPort ?? Number(rawPort)
     const existing = state.raw_ports.find(item => item.guest_port === port)
-    void change(() => actions.mutate(path + "/raw/" + port, { protocols: rawMode.split(",") as RawProtocol[] },
-      { method: "PUT", revision: existing?.revision }))
+    void change(async () => {
+      await actions.mutate(path + "/raw/" + port, { protocols: rawMode.split(",") as RawProtocol[] },
+        { method: "PUT", revision: existing?.revision })
+      setEditingRawPort(undefined)
+      setRawPort("")
+    })
   }
   return <>
     <Callout error={error} />
@@ -70,7 +81,7 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
       <label className="field">{t("SSH ingress", "SSH 入口")}<select name="ssh" defaultValue={state.settings.ssh_enabled ? "on" : "off"}>
         <option value="on">{t("On", "开启")}</option><option value="off">{t("Off", "关闭")}</option>
       </select></label>
-      {(state.bot_protection_available || state.settings.bot_protection !== "off") && <label className="field">{t("Browser check", "浏览器验证")}<select name="bot" defaultValue={state.settings.bot_protection}>
+      {(state.bot_protection_available || state.settings.bot_protection !== "off") && <label className="field">{t("Browser check", "浏览器验证")}<select name="bot" defaultValue={state.settings.bot_protection} onChange={() => setBotEdited(true)}>
         <option value="off">{t("Off", "关闭")}</option><option value="sleep_only" disabled={!state.bot_protection_available}>{t("Sleep only", "仅在休眠时")}</option>
         <option value="on" disabled={!state.bot_protection_available}>{t("On", "开启")}</option>
       </select></label>}
@@ -94,6 +105,7 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
             {observed?.last_error && <> · <code>{friendlyText(observed.last_error)}</code></>}</span>
         })}
         <Button type="button" size="sm" variant="outline" disabled={busy || !state.raw_available} onClick={() => {
+          setEditingRawPort(item.guest_port)
           setRawPort(String(item.guest_port))
           setRawMode(item.protocols.join(","))
         }}>{t("Edit", "编辑")}</Button>
@@ -102,11 +114,12 @@ export function IngressControls({ machineID, state, actions, refresh, openDomain
             { method: "DELETE", revision: item.revision }))}>{t("Remove", "移除")}</Button>
       </div>)}
       {state.raw_available ? <form className="field-actions" onSubmit={submitRaw}>
-        <label className="field">{t("Guest port", "客户机端口")}<input type="number" min="1" max="65535" required value={rawPort} onChange={event => setRawPort(event.target.value)} /></label>
+        <label className="field">{t("Guest port", "客户机端口")}<input type="number" min="1" max="65535" required value={rawPort} disabled={editingRawPort !== undefined} onChange={event => setRawPort(event.target.value)} /></label>
         <label className="field">{t("Protocols", "协议")}<select value={rawMode} onChange={event => setRawMode(event.target.value)}>
           <option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp,udp">{t("TCP and UDP", "TCP 和 UDP")}</option>
         </select></label>
-        <Button type="submit" size="sm" variant="outline" disabled={busy}>{t("Publish raw port", "发布直通端口")}</Button>
+        <Button type="submit" size="sm" variant="outline" disabled={busy}>{editingRawPort !== undefined ? t("Update raw port", "更新直通端口") : t("Publish raw port", "发布直通端口")}</Button>
+        {editingRawPort !== undefined && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setEditingRawPort(undefined); setRawPort("") }}>{t("Cancel", "取消")}</Button>}
       </form> : null}
     </section>}
     {(state.domains_available || state.domains.length > 0) && <section aria-label={t("Custom HTTPS domains", "自定义 HTTPS 域名")}>

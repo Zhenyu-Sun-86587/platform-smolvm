@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client"
 import { PlatformError, terminalStates } from "../../sdk/typescript/src/index"
 import type { Control, Machine, Mutation, Operation, Organization, OrganizationRole } from "../../sdk/typescript/src/index"
 import { pause } from "../../sdk/typescript/src/transport"
-import { api, fixtureHash, fixtureScene, useCollection } from "./api"
+import { api, fixtureHash, fixtureScene, setActiveOrganization, useCollection } from "./api"
 import { AgentsPage } from "./AgentSessions"
 import { AutomationsPage } from "./Automations"
 import { SubscriptionAccounts } from "./AgentAuthModal"
@@ -149,6 +149,7 @@ function App() {
   async function selectOrganization(id: string) {
     try {
       await api.selectOrganization(id)
+      setActiveOrganization(id)
       try { sessionStorage.removeItem(operationStorage) } catch {}
       location.hash = "#/machines"
       location.reload()
@@ -187,12 +188,13 @@ function App() {
     if (auth !== "checking") return
     const abort = new AbortController()
     api.control(abort.signal).then(result => {
+      setActiveOrganization((result as PlatformControl).principal?.organization_id)
       setControl(result)
       setAuth("signed_in")
       setSessionError(undefined)
     }).catch(error => {
       if (abort.signal.aborted) return
-      if (isAuthError(error)) setAuth("signed_out")
+      if (isAuthError(error)) { setActiveOrganization(undefined); setAuth("signed_out") }
       else setSessionError(error)
     })
     return () => abort.abort()
@@ -410,6 +412,7 @@ function App() {
       setDialog(undefined)
       setStreamError(undefined)
       setPowerError(undefined)
+      setActiveOrganization(undefined)
       setAuth("signed_out")
     }).catch(setSessionError)
   }
@@ -486,6 +489,7 @@ function App() {
             team={team.team_id} editable={editable} revision={revision} actions={actions} />} />}
       {system && (fixtureScene || system !== "settings" || background.id === "platform" && control?.principal?.installation_owner) && <System machines={machines.items} key={system} tab={system} id={background.id} actions={actions} revision={revision}
         operationIds={ops} create={background.action === "new"}
+        platformAdmin={Boolean(fixtureScene || control?.principal?.installation_owner)}
         platformBackupAccess={managesWorkspace && Boolean(control?.principal?.installation_owner)}
         organizationBackupAccess={managesWorkspace && Boolean(org && org.role !== "member")} />}
       <DetailDrawer open={at.page === "machine"} onOpenChange={open => { if (!open) location.hash = pageHref(page, background.id) }}

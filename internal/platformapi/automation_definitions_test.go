@@ -68,8 +68,9 @@ func TestAutomationDefinitionLifecycle(t *testing.T) {
 	if _, err = f.prepareManagedAutomationTask(t.Context(), *m.CurrentBinding, run.ID, map[string]string{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(g.writes) != 1 || !strings.Contains(g.writes[0].Stdin, "echo ok") || len(g.writes[0].Command) != 9 ||
-		g.writes[0].Command[2] != "pock" || g.writes[0].Command[7] != job.EntryPath || g.writes[0].Command[8] != "/home/pock/workspace" {
+	if len(g.writes) != 1 || !strings.Contains(g.writes[0].Stdin, "echo ok") || len(g.writes[0].Command) != 10 ||
+		!strings.HasPrefix(job.EntryPath, "/home/pock/workspace/.automations/") ||
+		g.writes[0].Command[2] != "pock" || g.writes[0].Command[7] != job.EntryPath || g.writes[0].Command[8] != "/home/pock/workspace" || g.writes[0].Command[9] != "1" {
 		t.Fatal(g.writes)
 	}
 	// A command-only run registers no guest handlers. Settling and exiting it

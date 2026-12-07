@@ -10,7 +10,9 @@ export async function listGuestWorkspace<T>(list: (path: string) => Promise<T>) 
       return { path, page: await list(path) }
     } catch (error) {
       // Older taskctl guests report an unlistable directory with a single error code.
-      if (!(error instanceof PlatformError) || (error.code !== "NOT_FOUND" && error.code !== "GUEST_LIST_FAILED")) throw error
+      if (!(error instanceof PlatformError) ||
+        (error.code !== "NOT_FOUND" && error.code !== "FILE_NOT_FOUND" && error.code !== "ENOENT" &&
+          error.code !== "GUEST_LIST_FAILED" && error.detail?.file_code !== "ENOENT")) throw error
     }
   }
   return { path: "/", page: await list("/") }

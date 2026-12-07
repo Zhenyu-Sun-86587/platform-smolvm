@@ -217,7 +217,9 @@ export function canForkMachine(m: Machine) {
   if (power === "stopped" && !deep) {
     return m.capabilities?.independent_clone?.supported !== false
   }
-  if (deep && (power === "stopped" || power === "hibernated")) return true
+  if (deep && (power === "stopped" || power === "hibernated")) {
+    return m.capabilities?.["state.dormant_fork"]?.supported !== false
+  }
   return false
 }
 
@@ -232,7 +234,8 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const deep = bundleBound(m)
   const canCapture = power === "running" || power === "standby"
   const stoppedClone = !canCapture && power === "stopped" && !deep
-  const dormantFork = deep && (power === "hibernated" || power === "stopped")
+  const dormantFork = deep && (power === "hibernated" || power === "stopped") &&
+    m.capabilities?.["state.dormant_fork"]?.supported !== false
   const independentCap = m.capabilities?.["state.independent_fork"]
   const batchCap = m.capabilities?.["state.fork_batch"]
   const supportsIndependent = deep && fullStateBlock(m, "state.independent_fork") === undefined
@@ -282,7 +285,7 @@ export function ForkMachineDialog({ machine: m, actions, open, onOpenChange, ini
   const targetNames = customNames && effectiveCount > 1
     ? namesText.split("\n").map(line => line.trim()).filter(Boolean)
     : generatedNames.filter(Boolean)
-  const batchMode = supportsBatch && !stoppedClone && (targetNames.length > 1 || (customNames && targetNames.length > 0))
+  const batchMode = supportsBatch && !stoppedClone && (targetNames.length > 1 || (customNames && targetNames.length > 0) || (power === "running" && managedAgents))
   const canSubmit = targetNames.length > 0 && new Set(targetNames).size === targetNames.length && (canCapture || stoppedClone || dormantFork)
 
   async function submit(event: FormEvent<HTMLFormElement>) {

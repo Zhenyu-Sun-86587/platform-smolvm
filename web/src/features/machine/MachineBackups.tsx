@@ -26,6 +26,11 @@ export function MachineBackups({ machine, revision, actions }: Props) {
     : diskCapability?.status === "unsupported" ? t(diskCapability.message || diskCapability.reason_code || "Disk backups are unavailable on this Worker.")
     : undefined
   const power = machinePowerState(machine)
+  const statepointBlock = !bundleBound(machine) || machine.boot_mode !== "system"
+    ? t("Full backups require a managed System machine.", "完整备份需要托管系统虚拟机。")
+    : (power !== "running" && power !== "standby"
+      ? t("Start this machine before capturing or restoring a full backup.", "请先启动机器，再创建或恢复完整备份。")
+      : undefined)
   const diskCaptureBlock = diskBlock || (power !== "running" && power !== "stopped" ? t("Start or stop this machine before capturing its disks.", "请将机器启动或停止后再备份磁盘。") : undefined)
   const diskRestoreBlock = diskBlock || (power !== "stopped" ? t("Stop this machine before restoring its disk backup.", "请先停止机器，再恢复磁盘备份。") : undefined)
   const busy = Boolean(machine.operation_id) || restoreBusy
@@ -97,9 +102,10 @@ export function MachineBackups({ machine, revision, actions }: Props) {
       </>}
     </Section>
     <Section title={t("Machine backups")} actions={<>
-      <Button type="button" disabled={busy} onClick={() => capture("statepoint")}>{t("Capture backup", "立即备份")}</Button>
+      <Button type="button" disabled={busy || Boolean(statepointBlock)} title={statepointBlock} onClick={() => capture("statepoint")}>{t("Capture backup", "立即备份")}</Button>
       <Button type="button" variant="outline" disabled={busy || Boolean(diskCaptureBlock)} onClick={() => capture("disk")}>{t("Capture disk backup")}</Button>
     </>}>
+      {statepointBlock && <p role="status">{friendlyText(statepointBlock)}</p>}
       {diskCaptureBlock && <p role="status">{friendlyText(diskCaptureBlock)}</p>}
       {busy && <p role="status">{t("Follow the active operation before changing machine backups.")}</p>}
       {restoreAttempt && <p><a href={operationHref(restoreAttempt.operationId)}>{t("View restore operation")}</a>
@@ -123,7 +129,7 @@ export function MachineBackups({ machine, revision, actions }: Props) {
             {item.delete_operation_id && <p><a href={operationHref(item.delete_operation_id)}>{t("Delete operation")}</a></p>}
             {item.state === "ready" && <div className="actions">
               <Button type="button" variant="outline" disabled={item.machine_id !== machine.machine_id || busy ||
-                (item.kind === "disk" && Boolean(diskRestoreBlock))} title={item.kind === "disk" ? diskRestoreBlock : undefined} onClick={() => restore(item)}>{t("Restore")}</Button>
+                (item.kind === "disk" ? Boolean(diskRestoreBlock) : Boolean(statepointBlock))} title={item.kind === "disk" ? diskRestoreBlock : statepointBlock} onClick={() => restore(item)}>{t("Restore")}</Button>
               <Button type="button" variant="outline" disabled={busy} onClick={() => actions.dialog({
                 title: t("Delete backup"), submit: t("Delete"), destructive: true,
                 content: <p>{machine.name} · {time(item.created_at)}</p>,

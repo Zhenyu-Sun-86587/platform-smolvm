@@ -53,8 +53,13 @@ func TestCaptureConfigurationAndScopeProjection(t *testing.T) {
 	}
 	if summary.RAM != "included" || summary.RAMBytes == nil || *summary.RAMBytes != 12288 || len(summary.Disks) != 2 ||
 		summary.Disks[0].GenerationID != "root-seal" || summary.Disks[0].ReadOnly || summary.Disks[1].GenerationID != "data-seal" ||
-		!summary.Disks[1].ReadOnly || len(summary.RestorePolicies) != 2 {
+		!summary.Disks[1].ReadOnly || len(summary.RestorePolicies) != 1 || summary.RestorePolicies[0] != rt.RestoreCloneConflicts {
 		t.Fatalf("invalid capture scope: %+v", summary)
+	}
+	hibernated := snapshot
+	hibernated.CaptureMode = "hibernate"
+	if hSummary := SummarizeCapture(hibernated); len(hSummary.RestorePolicies) != 2 {
+		t.Fatalf("hibernated capture should allow both restore policies: %+v", hSummary.RestorePolicies)
 	}
 	wrongEpoch := json.RawMessage(strings.ReplaceAll(string(worker), `"execution_epoch":7`, `"execution_epoch":8`))
 	if ReadCapturedScope(wrongEpoch, request, point) != nil {

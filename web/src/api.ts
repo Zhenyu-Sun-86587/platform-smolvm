@@ -7,9 +7,22 @@ const local = import.meta.env.DEV && fixture ? await import("./fixtures/scenes")
 
 export const fixtureScene = fixture && local?.fixtureRoutes.has(fixture) ? fixture : undefined
 export const fixtureHash = fixtureScene ? local?.fixtureRoutes.get(fixtureScene) : undefined
+let activeOrganizationId: string | undefined
+
+export function setActiveOrganization(id?: string) {
+  activeOrganizationId = id || undefined
+}
+
+const scopedFetch = (url: URL, init: RequestInit): Promise<Response> => {
+  if (!activeOrganizationId || url.pathname.startsWith("/v1/auth/")) return globalThis.fetch(url, init)
+  const headers = new Headers(init.headers)
+  if (!headers.has("X-Sandbox-Organization")) headers.set("X-Sandbox-Organization", activeOrganizationId)
+  return globalThis.fetch(url, { ...init, headers })
+}
+
 export const api: Client = import.meta.env.DEV && fixtureScene
   ? new (await import("./fixtures/client")).FixtureClient(fixtureScene)
-  : new Client(location.origin)
+  : new Client(location.origin, undefined, { fetch: scopedFetch })
 export const segment = encodeURIComponent
 export async function collection<T>(path: string, signal: AbortSignal): Promise<T[]> {
   const result: T[] = []

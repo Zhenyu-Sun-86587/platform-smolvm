@@ -12,7 +12,7 @@ import styles from "./settings.module.css"
 
 type Member = { principal_id: string; username: string; role: OrganizationRole }
 type Team = { team_id: string; name: string; role?: "admin" | "member" }
-type Invitation = { invitation_id: string; username: string; role: OrganizationRole; accepted_at?: string; revoked_at?: string; token?: string }
+type Invitation = { invitation_id: string; username: string; role: OrganizationRole; expires_at?: string; accepted_at?: string; revoked_at?: string; token?: string }
 type Key = { token_id: string; label: string; revoked_at?: string; scope: { access: string }; token?: string }
 type Editor = "organization" | "invitation" | "team" | "membership" | "key"
 type Receipt = { title: string; label: string; value: string }
@@ -203,13 +203,16 @@ export function OrganizationSettings({ org, tab, principal, canWrite, platformAd
           {!invitations.items && !invitations.error && <Skeleton className="h-16" />}
           {invitations.items?.length === 0 && empty(t("No invitations", "暂无邀请记录"))}
           {!!invitations.items?.length && <SettingsTable label={t("Invitations", "邀请记录")} columns={[nameLabel, roleLabel, t("Status", "状态"), actionsLabel]}>
-            {invitations.items.map(inv => <tr key={inv.invitation_id}>
-              <td><strong>{inv.username}</strong></td><td>{roleName(inv.role)}</td>
-              <td>{inv.accepted_at ? t("Accepted", "已接受") : inv.revoked_at ? t("Revoked", "已撤回") : t("Pending", "待接受")}</td>
-              <td>{!inv.accepted_at && !inv.revoked_at && (org.role === "owner" || inv.role === "member") &&
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(path + "/invitations/" + segment(inv.invitation_id),
-                  t("Revoke invitation", "撤回邀请"), inv.username, t("Revoke", "撤回"))}>{t("Revoke", "撤回")}</Button>}</td>
-            </tr>)}
+            {invitations.items.map(inv => {
+              const expired = !inv.accepted_at && !inv.revoked_at && Boolean(inv.expires_at) && Date.parse(inv.expires_at!) <= Date.now()
+              return <tr key={inv.invitation_id}>
+                <td><strong>{inv.username}</strong></td><td>{roleName(inv.role)}</td>
+                <td>{inv.accepted_at ? t("Accepted", "已接受") : inv.revoked_at ? t("Revoked", "已撤回") : expired ? t("Expired", "已过期") : t("Pending", "待接受")}</td>
+                <td>{!inv.accepted_at && !inv.revoked_at && !expired && (org.role === "owner" || inv.role === "member") &&
+                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove(path + "/invitations/" + segment(inv.invitation_id),
+                    t("Revoke invitation", "撤回邀请"), inv.username, t("Revoke", "撤回"))}>{t("Revoke", "撤回")}</Button>}</td>
+              </tr>
+            })}
           </SettingsTable>}
         </Section>}
       </>}

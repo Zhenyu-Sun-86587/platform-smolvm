@@ -21,7 +21,10 @@ import (
 	rt "sandbox-platform/internal/runtime"
 )
 
-const automationWorkspace = systemdebian.WorkspaceHome + "/workspace"
+const (
+	automationWorkspace  = systemdebian.WorkspaceHome + "/workspace"
+	automationManagedDir = automationWorkspace + "/.automations"
+)
 
 type automationDefinitionInput struct {
 	MachineID     string `json:"machine_id"`
@@ -32,6 +35,7 @@ type automationDefinitionInput struct {
 	ScriptPath    string `json:"script_path,omitempty"`
 	ScriptContent string `json:"script_content,omitempty"`
 	Enabled       *bool  `json:"enabled,omitempty"`
+	Overwrite     bool   `json:"overwrite,omitempty"`
 }
 
 func automationDeadline(schedule string, now time.Time) (*time.Time, error) {
@@ -65,8 +69,10 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, p auth
 	if !enabled {
 		next = nil
 	}
+	managedShellPath := false
 	if in.ScriptPath == "" {
-		in.ScriptPath = path.Join(automationWorkspace, in.Name+".run.ts")
+		in.ScriptPath = path.Join(automationManagedDir, in.Name+".run.ts")
+		managedShellPath = true
 	}
 	if path.Clean(in.ScriptPath) != in.ScriptPath || !strings.HasPrefix(in.ScriptPath, automationWorkspace+"/") || !strings.HasSuffix(in.ScriptPath, ".run.ts") || len(in.ScriptPath) > 4096 || strings.IndexFunc(in.ScriptPath, unicode.IsControl) >= 0 {
 		return registry.ErrInvalid
@@ -130,7 +136,7 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, p auth
 	if created.ID != "" {
 		m, err := s.DB.GetMachine(r.Context(), created.MachineID)
 		if err == nil && m.CurrentBinding != nil && m.CurrentBinding.PowerState == registry.PowerRunning {
-			_ = s.stageAutomationScript(r.Context(), *m.CurrentBinding, created)
+			_ = s.stageAutomationScript(r.Context(), *m.CurrentBinding, created, managedShellPath || in.Overwrite)
 		}
 	}
 	w.Header().Set("Location", "/v1/automations/"+receipt.ID)
@@ -164,10 +170,12 @@ func (s *Server) toggleAutomation(w http.ResponseWriter, r *http.Request, p auth
 		if job.Enabled == nil {
 			return registry.MutationResult{}, registry.ErrInvalid
 		}
-		if !*job.Enabled {
+		if !*job.Enabled || job.State == "auth_expired" {
 			job.Enabled = in.Enabled
-			if job.State == "paused" {
+			job.CredentialID = p.CredentialID
+			if job.State == "paused" || job.State == "auth_expired" {
 				job.State = "ready"
+				job.Error = ""
 			}
 			job.NextScheduledAt, err = automationDeadline(job.Schedule, s.automation.now())
 			if err != nil {
@@ -190,7 +198,7 @@ func (s *Server) toggleAutomation(w http.ResponseWriter, r *http.Request, p auth
 	return write(w, http.StatusOK, raw)
 }
 
-func (s *Server) stageAutomationScript(ctx context.Context, b registry.Binding, job automation.JobRecord) error {
+func (s *Server) stageAutomationScript(ctx context.Context, b registry.Binding, job automation.JobRecord, allowOverwrite bool) error {
 	adapter, err := s.ForBinding(b)
 	if err != nil {
 		return err
@@ -201,22 +209,36 @@ func (s *Server) stageAutomationScript(ctx context.Context, b registry.Binding, 
 	}
 	// Work as the workspace owner. Install the complete file by rename, so the
 	// runner never sees a partial script after a timeout or concurrent staging.
+	// When allowOverwrite is false, refuse to clobber an existing user file.
 	const install = `import os, pathlib, sys, tempfile
 dest = pathlib.Path(sys.argv[1])
 root = pathlib.Path(sys.argv[2]).resolve()
+overwrite = sys.argv[3] == "1"
 dest.parent.resolve().relative_to(root)
 dest.parent.mkdir(parents=True, exist_ok=True)
+if not overwrite and dest.exists():
+    sys.exit(0)
 with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
     try:
         f.write(sys.stdin.buffer.read())
         f.flush()
-        os.replace(f.name, dest)
+        if overwrite:
+            os.replace(f.name, dest)
+        else:
+            try:
+                os.link(f.name, dest)
+            except FileExistsError:
+                pass
     finally:
         pathlib.Path(f.name).unlink(missing_ok=True)
 `
+	overwriteFlag := "0"
+	if allowOverwrite {
+		overwriteFlag = "1"
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	reply, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{Command: []string{"/usr/sbin/runuser", "-u", systemdebian.WorkspaceUser, "--", "/usr/bin/python3", "-c", install, job.EntryPath, automationWorkspace}, Stdin: job.ScriptContent, TimeoutSeconds: 15})
+	reply, err := guest.GuestExec(ctx, b.ExecutionRef(), rt.ExecRequest{Command: []string{"/usr/sbin/runuser", "-u", systemdebian.WorkspaceUser, "--", "/usr/bin/python3", "-c", install, job.EntryPath, automationWorkspace, overwriteFlag}, Stdin: job.ScriptContent, TimeoutSeconds: 15})
 	if err != nil {
 		return err
 	}

@@ -287,6 +287,9 @@ func (s *Server) snapshotRoutes() {
 					if err := s.machineStatePointProfile(r.Context(), mid, req.Kind); err != nil {
 						return err
 					}
+					if err := s.rejectRollbackWithWritableProductVolumes(r.Context(), mid, v.VolumeRestorePolicy); err != nil {
+						return err
+					}
 					break
 				}
 				if v.VolumeRestorePolicy != "" || v.NetworkMode != "" {

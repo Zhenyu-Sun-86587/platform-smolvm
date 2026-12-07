@@ -86,9 +86,9 @@ func (s *Server) acceptServiceChange(w http.ResponseWriter, r *http.Request, p a
 			if originalMachine != "" {
 				return originalMachine, p.Authorize(auth.ActionManage, originalMachine)
 			}
-			var mid string
+			var mid, protocol string
 			var actual int64
-			if err := tx.QueryRowContext(ctx, "SELECT machine_id, revision FROM services WHERE id=?", id).Scan(&mid, &actual); err != nil {
+			if err := tx.QueryRowContext(ctx, "SELECT machine_id, revision, kind FROM services WHERE id=?", id).Scan(&mid, &actual, &protocol); err != nil {
 				return "", err
 			}
 			if err := p.Authorize(auth.ActionManage, mid); err != nil {
@@ -96,6 +96,9 @@ func (s *Server) acceptServiceChange(w http.ResponseWriter, r *http.Request, p a
 			}
 			if rev != actual {
 				return "", registry.ErrRevision
+			}
+			if change, ok := request.(serviceChange); ok && change.Edit.Protocol != "" && change.Edit.Protocol != protocol {
+				return "", &lifecycle.Failure{Code: "PROFILE_UNSUPPORTED", Message: "a different ingress protocol requires a new service"}
 			}
 			return mid, nil
 		},

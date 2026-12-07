@@ -162,6 +162,17 @@ func (s *Server) prepareVersionRestore(ctx context.Context, p auth.Principal, v 
 		if err := s.requireStatePointProfile(ctx, route, rt.VMRestore); err != nil {
 			return resolved, err
 		}
+		if item.CapturedBy != "" && item.CapturedBy != p.ID {
+			summary := snapshots.SummarizeCapture(item)
+			for _, disk := range summary.Disks {
+				if disk.Role == "data" {
+					return resolved, &lifecycle.Failure{
+						Code:    "SHARED_VOLUME_SNAPSHOT_RESTORE_UNSUPPORTED",
+						Message: "shared VM snapshots with attached volumes can only be restored by the volume owner",
+					}
+				}
+			}
+		}
 		template, spec, err := s.vmRestoreConfiguration(ctx, item)
 		if err != nil {
 			return resolved, err

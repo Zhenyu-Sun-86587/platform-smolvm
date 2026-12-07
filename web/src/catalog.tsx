@@ -120,7 +120,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
   const can = {
     clone: machine && !capabilityReason(machine, "clean_checkpoint"),
     recovery: machine && !capabilityReason(machine, "active_recovery"),
-    vm: machine && bundleBound(machine) && !fullStateBlock(machine, "state.checkpoint"),
+    vm: machine && bundleBound(machine) && (machinePowerState(machine) === "running" || machinePowerState(machine) === "standby") && !fullStateBlock(machine, "state.checkpoint"),
   }
   const options = [
     { value: "clone", label: t("Clean snapshot", "干净快照"), available: can.clone },
@@ -144,7 +144,7 @@ function NewSnapshot({ machines, actions, close }: { machines: Machine[]; action
         label: name.trim(),
         ...(named ? { name, staged } : {}),
         ...(selected === "vm" ? { capture_mode: "vm" } : { purpose: selected }),
-        ...(!managedAutomations ? { managed_automations: false } : {}),
+        managed_automations: Boolean(managedAutomations),
         expected_generation: machine.binding_generation,
       }, { revision: machine.revision })
       if (managedAutomations && selected === "vm" && running) rememberManagedSnapshot(operation)

@@ -61,7 +61,7 @@ export function EnvironmentPage({ actions, revision, machines }: { actions: Acti
       ],
       act: async form => {
         const target = entry ?? { kind, name: str(form, "name").trim(), scope: str(form, "scope") as Scope }
-        const payload = { value: str(form, "value"), version: entry?.version }
+        const payload = { value: str(form, "value"), version: entry?.version, ...(entry ? {} : { create_only: true }) }
         const options = { method: "PUT", revision: current.revision }
         if (secret) {
           const domains = list(str(form, "domains"))

@@ -122,17 +122,29 @@ function StartAgentSessionModal({ open, onOpenChange, machineId, harnesses, harn
         ...(idleReclaim ? { idle_reclaim: true } : {}),
         request_id: requestId,
       })
-      let sessionId: string | undefined
-      try {
-        const created = await agents.byRequest(machineId, requestId)
-        sessionId = created.session_id
-        if (prompt.trim()) {
-          await agents.send(sessionId, { input: prompt.trim(), when: "now" })
-        }
-      } catch {
-        // Session may still be starting asynchronously; operation link/refresh will surface it.
-      }
       void op
+      let sessionId: string | undefined
+      let promptError: unknown
+      const created = await agents.byRequest(machineId, requestId).catch(() => undefined)
+      sessionId = created?.session_id
+      if (prompt.trim()) {
+        if (!sessionId) {
+          promptError = new Error(t("Session is starting asynchronously; your initial prompt was not sent yet and has been preserved below.", "会话正在异步启动，初始指令尚未发送，下方草稿已保留。"))
+        } else {
+          try {
+            const receipt = await agents.send(sessionId, { input: prompt.trim(), when: "now" })
+            if ((receipt as { queue_state?: string } | undefined)?.queue_state === "rejected") {
+              promptError = new Error(t("The initial prompt was rejected by the agent session. Your draft has been preserved below.", "初始指令被智能体会话拒绝，下方草稿已保留。"))
+            }
+          } catch (err) {
+            promptError = err
+          }
+        }
+      }
+      if (promptError) {
+        setError(promptError)
+        return
+      }
       setPrompt("")
       setIdleReclaim(false)
       onStarted(sessionId)
@@ -294,7 +306,11 @@ function AgentObservation({ session, machines, onChanged }: {
     setSending(true)
     setActionError(undefined)
     try {
-      await agents.send(item.session_id, { input: messageInput.trim(), when })
+      const receipt = await agents.send(item.session_id, { input: messageInput.trim(), when })
+      if ((receipt as { queue_state?: string } | undefined)?.queue_state === "rejected") {
+        setActionError(new Error(t("Message was rejected by the agent session. Your draft has been kept.", "消息被智能体会话拒绝，输入草稿已保留。")))
+        return
+      }
       setMessageInput("")
       setRevision(value => value + 1)
       onChanged()

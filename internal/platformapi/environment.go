@@ -65,6 +65,7 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 		Value             *string         `json:"value,omitempty"`
 		Scope             string          `json:"scope,omitempty"`
 		Version           int64           `json:"version,omitempty"`
+		CreateOnly        bool            `json:"create_only,omitempty"`
 		Domains           json.RawMessage `json:"domains,omitempty"`
 		ReplaceIn         json.RawMessage `json:"replace_in,omitempty"`
 		PreserveHostBound bool            `json:"preserve_host_bound,omitempty"`
@@ -72,12 +73,12 @@ func (s *Server) changeEnvironment(w http.ResponseWriter, r *http.Request, p aut
 	if err := decode(r, &input); err != nil {
 		return err
 	}
-	if (input.Value != nil) != (action == "set") || (input.Scope != "") != (action == "move") {
+	if (input.Value != nil) != (action == "set") || (input.Scope != "") != (action == "move") || (input.CreateOnly && action != "set") {
 		return registry.ErrInvalid
 	}
 	change := environment.Change{
-		Reference: environment.Reference{Kind: r.PathValue("kind"), Scope: environmentScope(r.PathValue("scope")), Name: r.PathValue("name")},
-		Action:    action, Target: environmentScope(input.Scope), Version: input.Version,
+		Reference:  environment.Reference{Kind: r.PathValue("kind"), Scope: environmentScope(r.PathValue("scope")), Name: r.PathValue("name")},
+		Action:     action, Target: environmentScope(input.Scope), Version: input.Version, CreateOnly: input.CreateOnly,
 	}
 	if len(input.Domains) != 0 || len(input.ReplaceIn) != 0 || input.PreserveHostBound {
 		if action != "set" || change.Kind != environment.Secret {

@@ -26,12 +26,12 @@ function PoolCounts({ slot }: { slot: WarmPoolStatus }) {
   </div>
 }
 
-export function WarmPoolProfiles({ templates, slots, configRevision, revision, actions, focus, busy, warm, drain }: {
+export function WarmPoolProfiles({ templates, slots, configRevision, revision, actions, focus, busy, canManage = true, warm, drain }: {
   templates?: Template[]; slots?: (WarmPoolStatus & { target_ready?: number })[]; configRevision?: number
-  revision: number; actions: Actions; focus: boolean; busy: boolean
+  revision: number; actions: Actions; focus: boolean; busy: boolean; canManage?: boolean
   warm: (slot: WarmPoolStatus) => void; drain: (slot: WarmPoolStatus) => void
 }) {
-  const editable = typeof configRevision === "number" && !fixtureScene
+  const editable = canManage && typeof configRevision === "number" && !fixtureScene
   const runtimes = useCollection<RuntimeProfile>(editable ? "runtime-profiles" : "", revision)
   const routes = (runtimes.items ?? []).filter(route => route.status === "registered" && route.boot_profiles?.includes("system-debian-v1"))
   const heading = useRef<HTMLHeadingElement>(null)
@@ -89,7 +89,7 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
       return <li key={[profile.template_id, profile.runtime_instance_id, profile.cpu_count, profile.memory_mib, profile.memory_fork_profile, index].join("/")}>
         <div><strong>{nameOf(profile, slot.template_name)}</strong><small>{profile.cpu_count} vCPU · {profile.memory_mib} MiB · {t(`Target ${profile.target_ready}`, `目标预热 ${profile.target_ready} 台`)}</small>
           <PoolCounts slot={slot} /></div>
-        <div className="actions"><Button size="sm" disabled={busy} onClick={() => warm(slot)}>{t("Warm", "预热")}</Button>
+        {canManage && <div className="actions"><Button size="sm" disabled={busy} onClick={() => warm(slot)}>{t("Warm", "预热")}</Button>
           <Button size="sm" disabled={busy} onClick={() => drain(slot)}>{t("Drain", "清空")}</Button>
           {editable && <>
             <Button size="sm" onClick={() => edit(index)}>{t("Edit", "编辑")}</Button>
@@ -100,7 +100,7 @@ export function WarmPoolProfiles({ templates, slots, configRevision, revision, a
               act: () => save(profiles.filter((_, i) => i !== index)),
             })}>{t("Remove", "移除")}</Button>
           </>}
-        </div>
+        </div>}
       </li>
     })}</ul>}
   </section>

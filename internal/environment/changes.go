@@ -17,6 +17,7 @@ type Change struct {
 	Target            string
 	Value             string
 	Version           int64
+	CreateOnly        bool
 	HostBound         *HostBoundOptions
 	PreserveHostBound bool
 }
@@ -48,6 +49,9 @@ func (s Store) Change(ctx context.Context, tx *sql.Tx, expected int64, change Ch
 		return ChangeResult{}, err
 	}
 	if oldKind != "" && oldKind != change.Kind {
+		return ChangeResult{}, registry.ErrConflict
+	}
+	if change.CreateOnly && oldKind != "" {
 		return ChangeResult{}, registry.ErrConflict
 	}
 	if change.Version != 0 && change.Version != oldVersion {

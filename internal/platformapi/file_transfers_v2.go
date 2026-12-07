@@ -251,9 +251,13 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 		if err != nil {
 			return err
 		}
+		expectedSHA256 := r.Header.Get("X-Expected-SHA256")
+		if expectedSHA256 != "" && (upload.Archive || !guestfiles.ValidV2SHA256(expectedSHA256)) {
+			return registry.ErrInvalid
+		}
 		intent, target, uploadIntent = upload, upload.Path, &upload
 		if len(desktopHeaders) != 0 {
-			if upload.Follow {
+			if upload.Follow || expectedSHA256 != "" {
 				return registry.ErrInvalid
 			}
 			upload.DesktopOwner = true
@@ -262,8 +266,25 @@ func (s *Server) mutateFileV2(w http.ResponseWriter, r *http.Request, endpoint f
 				guestfiles.V2Write
 				Session string `json:"desktop_session"`
 			}{upload, drop.session}
+		} else if expectedSHA256 != "" {
+			intent = struct {
+				guestfiles.V2Write
+				ExpectedSHA256 string `json:"expected_sha256"`
+			}{upload, expectedSHA256}
 		}
 		effect = func(session *guestfiles.Session, progress func(int64)) (guestfiles.V2Receipt, error) {
+			if expectedSHA256 != "" {
+				current, err := session.ReadV2(upload.Path, 0, nil, false, io.Discard)
+				if err != nil {
+					if guestfiles.PathFailureCode(err) == "ENOENT" || errors.Is(err, rt.ErrNotFound) {
+						return guestfiles.V2Receipt{}, &lifecycle.Failure{Code: "FILE_CONFLICT", Message: "file was removed on the machine since it was loaded"}
+					}
+					return guestfiles.V2Receipt{}, err
+				}
+				if current.SHA256 != expectedSHA256 {
+					return guestfiles.V2Receipt{}, &lifecycle.Failure{Code: "FILE_CONFLICT", Message: "file changed on the machine since it was loaded"}
+				}
+			}
 			return session.WriteV2(upload, fileV2RequestBody{r.Body, http.NewResponseController(w)}, progress)
 		}
 	}

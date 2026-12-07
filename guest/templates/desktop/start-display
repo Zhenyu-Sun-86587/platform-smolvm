@@ -10,7 +10,7 @@ install -d -m 2750 -o sandbox-desktop -g pock "$runtime/server"
 umask 077
 printf 'ffff 0000 0002 3534 0012 4d49542d4d414749432d434f4f4b49452d31 0010 %s\n' "$(mcookie)" |
     xauth -f "$XAUTHORITY" nmerge -
-chown sandbox-desktop:sandbox "$XAUTHORITY"
+chown sandbox-desktop:pock "$XAUTHORITY"
 chmod 0640 "$XAUTHORITY"
 umask 022
 touch /run/sandbox-desktop.lock "$runtime/last-activity"
@@ -20,7 +20,7 @@ chmod 0644 /run/sandbox-desktop.lock
 # writes a second notification once its wallpaper and window manager are ready.
 mkfifo "$runtime/ready"
 exec 3<>"$runtime/ready"
-as_display=(setpriv --reuid=pock-desktop --regid=pock-desktop --init-groups)
+as_display=(setpriv --reuid=sandbox-desktop --regid=sandbox-desktop --init-groups)
 "${as_display[@]}" Xtigervnc "$DISPLAY" -displayfd 3 -geometry 1280x800 -depth 24 \
     -auth "$XAUTHORITY" -nolisten tcp -noreset -rfbport -1 -rfbunixpath "$runtime/server/geometry.sock" \
     -rfbunixmode 0660 -SecurityTypes None -AlwaysShared -desktop 'Sandbox Desktop' &

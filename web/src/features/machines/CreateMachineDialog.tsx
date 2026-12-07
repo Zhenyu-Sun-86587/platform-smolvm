@@ -49,6 +49,24 @@ function nameError(value: string) {
   if (value.includes("\0")) return t("Remove the null character from the name.", "名称不能包含空字符。")
 }
 
+function normalizeMountPath(value: string) {
+  const trimmed = value.trim()
+  if (trimmed.length > 1) return trimmed.replace(/\/+$/, "")
+  return trimmed
+}
+
+function mountPathError(value: string) {
+  const normalized = normalizeMountPath(value)
+  if (!normalized || normalized[0] !== "/") return t("Enter an absolute mount path, such as /data.", "请输入绝对挂载路径，例如 /data。")
+  if (normalized === "/") return t("Cannot mount a data disk at /.", "不能将数据盘挂载到根目录 /。")
+  if (normalized.includes("//") || normalized.includes("\0") || normalized.split("/").some(part => part === "." || part === "..")) {
+    return t("Mount path must be a clean absolute path without // or .. segments.", "挂载路径不能包含 //、. 或 ..。")
+  }
+  if (/^\/(dev|proc|sys)(\/|$)/.test(normalized)) {
+    return t("Cannot mount a data disk under /dev, /proc, or /sys.", "不能将数据盘挂载到 /dev、/proc 或 /sys 下。")
+  }
+}
+
 export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, machines, close }: {
   actions: Actions
   defaultBoot?: BootMode
@@ -140,10 +158,14 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const [storage, setStorage] = useState(20)
   const [overlay, setOverlay] = useState(10)
   const [customDisk, setCustomDisk] = useState("")
-  const selectedDiskGiB = diskChoice === "existing" ? 0 : Number(diskChoice === "custom" ? customDisk : diskChoice)
+  const delegatedOwner = Boolean(owner)
+  const effectiveDiskChoice = delegatedOwner ? "0" : diskChoice
+  const selectedDiskGiB = effectiveDiskChoice === "existing" ? 0 : Number(effectiveDiskChoice === "custom" ? customDisk : effectiveDiskChoice)
   const dataDiskGiB = system ? selectedDiskGiB : 0
-  const diskValid = !system || diskChoice === "0" || (diskChoice === "existing"
-    ? Boolean(selectedVolume && runtime?.runtime_instance_id === selectedVolume.runtime_instance_id && /^\/.+/.test(volumePath))
+  const normalizedVolumePath = normalizeMountPath(volumePath)
+  const mountIssue = effectiveDiskChoice === "existing" ? mountPathError(volumePath) : undefined
+  const diskValid = !system || effectiveDiskChoice === "0" || (effectiveDiskChoice === "existing"
+    ? Boolean(selectedVolume && runtime?.runtime_instance_id === selectedVolume.runtime_instance_id && !mountIssue)
     : positiveInteger(dataDiskGiB) && dataDiskGiB <= 4096)
   const [network, setNetwork] = useState("")
   const [networkMode, setNetworkMode] = useState("")
@@ -168,8 +190,9 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
   const operationID = receipt?.operation_id ?? (!diskSetup ? issueDetail?.operation_id : undefined)
   const observation = useRemote<Operation>(operationID ? operation(operationID) : "", revision)
   const current = retry?.diskGiB ? undefined : observation.data ?? receipt
+  const isRetrievalOp = !receipt && Boolean(current) && !["create", "restore", "vm_restore"].includes(current!.kind)
   const complete = !busy && (diskSetup ? diskSetup.step === "done" :
-    current?.state === "succeeded" && current.effect !== "partial" && current.effect !== "unknown")
+    !isRetrievalOp && current?.state === "succeeded" && current.effect !== "partial" && current.effect !== "unknown")
   useEffect(() => { if (complete) close() }, [complete, close])
   const nameIssue = nameError(name)
   const loading = (!templates.items && !templates.error) || (system && !networks.items && !networks.error)
@@ -217,7 +240,7 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
     }
     if (system && runtime) {
       if (isolated) body.isolated = true
-      if (selectedVolume) body.volume_attachments = [{ volume_id: selectedVolume.volume_id, mount_path: volumePath, mode: volumeReadOnly ? "ro" : "rw" }]
+      if (!delegatedOwner && selectedVolume) body.volume_attachments = [{ volume_id: selectedVolume.volume_id, mount_path: normalizedVolumePath, mode: volumeReadOnly ? "ro" : "rw" }]
       else if (automatic) body.placement = { mode: "auto" }
       else {
         body.runtime_instance_id = runtime.runtime_instance_id
@@ -301,13 +324,18 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
       <StatusBadge value={current.state} />
       <p>{current.state === "failed" || current.state === "cancelled" || current.state === "recovery_required" ||
         current.effect === "partial" || current.effect === "unknown"
-        ? t("Creation needs attention.", "创建过程需要处理。")
-        : t("Creating machine…", "正在创建机器…")}</p>
+        ? (isRetrievalOp ? t("Snapshot retrieval needs attention.", "快照取回需要处理。") : t("Creation needs attention.", "创建过程需要处理。"))
+        : isRetrievalOp
+          ? (current.state === "succeeded"
+            ? t("Archived snapshot retrieved. You can now continue creating the machine.", "归档快照已取回，现在可以继续创建机器。")
+            : t("Retrieving archived snapshot…", "正在取回归档快照…"))
+          : t("Creating machine…", "正在创建机器…")}</p>
       {current.effect !== "none" && current.effect !== "applied" && <p>{t("Effect", "影响")} {label(current.effect)}</p>}
       {current.error && <div role="alert"><p>{friendlyText(current.error.message ?? current.error.code)}</p>{current.error.retry && <p>{t("Retry", "重试")} {label(current.error.retry)}</p>}</div>}
       <Callout error={observation.error} />
       <div className={styles.createLinks}>
         {advanced && <a href={"#/operations/" + segment(current.operation_id)}>{t("View operation", "查看操作")}</a>}
+        {isRetrievalOp && current.state === "succeeded" && <Button variant="primary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>{t("Continue creating machine", "继续创建机器")}</Button>}
         {current.state === "failed" && current.effect === "none" && <Button variant="secondary" onClick={() => { setRetry(undefined); setIssue(undefined); setReceipt(undefined) }}>{t("Edit request", "编辑请求")}</Button>}
       </div>
     </div> : <form id={formId} className={styles.createForm} onSubmit={submit}>
@@ -324,9 +352,9 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
         {name && nameIssue && <span className={styles.fieldError} id="machine-name-error">{nameIssue}</span>}
       </label>
 
-      {!preview && identity?.organization_id && <>
+      {!preview && !restore && identity?.organization_id && <>
         {canDelegate && <label className={styles.field}><span>{t("Machine owner", "机器所有者")}</span>
-          <select value={owner} onChange={event => { setOwner(event.target.value); if (event.target.value) setShared(false) }} disabled={busy || uncertain}>
+          <select value={owner} onChange={event => { setOwner(event.target.value); if (event.target.value) { setShared(false); setDiskChoice("0") } }} disabled={busy || uncertain}>
             <option value="">{t("Me", "我")}</option>
             {members.items?.filter(member => member.principal_id !== identity.principal_id).map(member =>
               <option key={member.principal_id} value={member.principal_id}>{member.username}</option>)}
@@ -380,20 +408,21 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
           <output>{selected.root_disk_bytes ? `${Number((selected.root_disk_bytes / 1024 ** 3).toFixed(2))} GiB · ` : ""}{t("Fixed by template", "由模板固定")}</output>
         </label>
         <label className={styles.field}><span>{t("Data disk", "数据盘")}</span>
-          <select aria-label={t("Data disk", "数据盘")} value={diskChoice} disabled={busy || uncertain} onChange={event => setDiskChoice(event.target.value)}>
+          <select aria-label={t("Data disk", "数据盘")} value={effectiveDiskChoice} disabled={busy || uncertain || delegatedOwner} onChange={event => setDiskChoice(event.target.value)}>
             <option value="0">{t("None (root disk only)", "无（仅系统盘）")}</option>
             {independentVolumes.length > 0 && <option value="existing">{t("Use an existing disk", "使用已有数据盘")}</option>}
             {[10, 20, 40, 80].map(size => <option key={size} value={size}>{size} GiB</option>)}
             <option value="custom">{t("Custom", "自定义")}</option>
           </select>
+          {delegatedOwner && <small>{t("Data disks cannot be created or attached during delegated machine creation for another member.", "为其他成员代建机器时，暂不支持同时创建或挂载数据盘。")}</small>}
         </label>
-        {diskChoice === "custom" && <label className={styles.field}><span id="custom-disk-label">{t("Data disk size (GiB)", "数据盘大小（GiB）")}</span>
+        {effectiveDiskChoice === "custom" && <label className={styles.field}><span id="custom-disk-label">{t("Data disk size (GiB)", "数据盘大小（GiB）")}</span>
           <input type="number" min={1} max={4096} step={1} required value={customDisk} placeholder="1–4096"
             aria-labelledby="custom-disk-label" aria-invalid={Boolean(customDisk) && !diskValid} aria-describedby={!diskValid && customDisk ? "data-disk-error" : undefined}
             disabled={busy || uncertain} onChange={event => setCustomDisk(event.target.value)} />
           {customDisk && !diskValid && <small className={styles.fieldError} id="data-disk-error">{t("Enter a whole number from 1 to 4096.", "请输入 1 到 4096 之间的整数。")}</small>}
         </label>}
-        {diskChoice === "existing" && <>
+        {effectiveDiskChoice === "existing" && <>
           <label className={styles.field}><span>{t("Existing data disk", "已有数据盘")}</span>
             <select value={volumeID} required disabled={busy || uncertain} onChange={event => { setVolumeID(event.target.value); setNetwork(""); setNetworkMode(""); setGrowth(false) }}>
               <option value="">{t("Select a disk", "选择数据盘")}</option>
@@ -403,7 +432,8 @@ export function CreateMachineDialog({ actions, defaultBoot = "oci", revision, ma
             </select>
           </label>
           <label className={styles.field}><span>{t("Mount directory", "挂载目录")}</span>
-            <input value={volumePath} required placeholder="/data" disabled={busy || uncertain} onChange={event => setVolumePath(event.target.value)} />
+            <input value={volumePath} required placeholder="/data" aria-invalid={Boolean(mountIssue)} disabled={busy || uncertain} onChange={event => setVolumePath(event.target.value)} />
+            {mountIssue && <small className={styles.fieldError}>{mountIssue}</small>}
           </label>
           <label className={styles.checkbox}><input type="checkbox" checked={volumeReadOnly} disabled={busy || uncertain}
             onChange={event => setVolumeReadOnly(event.target.checked)} /> {t("Mount read-only", "只读挂载")}</label>

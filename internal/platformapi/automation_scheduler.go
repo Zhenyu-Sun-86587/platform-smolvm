@@ -191,6 +191,36 @@ func (s *Server) automationActor(ctx context.Context, id, credential, guestGrant
 	return p, s.CheckAccessPrincipal(ctx, p, machine)
 }
 
+func (s *Server) markAutomationAuthExpired(ctx context.Context, job automation.JobRecord) error {
+	tx, err := s.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	row, err := automation.GetJob(ctx, tx, job.ID)
+	if err != nil {
+		return err
+	}
+	if row.Generation != job.Generation || row.CredentialID != job.CredentialID || row.GuestGrantID != job.GuestGrantID {
+		return registry.ErrGeneration
+	}
+	if row.State == "auth_expired" || row.State == "paused" || row.State == "exited" {
+		return nil
+	}
+	if row.Enabled != nil {
+		disabled := false
+		row.Enabled = &disabled
+	}
+	row.State = "auth_expired"
+	row.Error = "automation credential expired or revoked; re-enable to refresh credentials"
+	row.NextScheduledAt = nil
+	row.NextAttemptAt = nil
+	if err := automation.SaveJob(ctx, tx, row); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Server) automationAccess(ctx context.Context, p auth.Principal, machine, guestGrant string,
 	check func(context.Context) error) (registry.Binding, func(), error) {
 	if guestGrant != "" {
@@ -215,6 +245,11 @@ func (s *Server) scheduleAutomation(parent context.Context, job automation.JobRe
 		defer stop()
 		p, err := s.automationActor(ctx, job.PrincipalID, job.CredentialID, job.GuestGrantID, job.MachineID)
 		if err != nil {
+			if errors.Is(err, auth.ErrUnauthenticated) || errors.Is(err, auth.ErrForbidden) {
+				if markErr := s.markAutomationAuthExpired(ctx, job); markErr == nil {
+					s.DB.Notify("events")
+				}
+			}
 			return
 		}
 		check := func(ctx context.Context) error {

@@ -128,6 +128,11 @@ export class FileSystemResource {
             "X-Content-SHA256": options.sha256.toLowerCase(), "X-File-Size": String(size),
             "If-Control-Epoch": intent.epoch, "Idempotency-Key": intent.key,
         });
+        if (options.expectedSha256) {
+            if (!/^[a-fA-F0-9]{64}$/.test(options.expectedSha256))
+                throw new TypeError("A SHA-256 hex digest is required for expectedSha256");
+            headers.set("X-Expected-SHA256", options.expectedSha256.toLowerCase());
+        }
         if (options.desktopSession)
             headers.set("X-Desktop-Session", options.desktopSession);
         if (options.revision !== undefined)

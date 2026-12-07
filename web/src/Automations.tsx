@@ -38,13 +38,14 @@ type Filter = typeof filters[number][0]
 const tabs = [["Overview", "概览"], ["Behaviour", "运行逻辑"], ["Integrations", "集成"], ["Notes", "备注"]] as const
 type Tab = typeof tabs[number][0]
 const activeStates = new Set(["running", "background", "retrying"])
-const attentionStates = new Set(["blocked", "retrying", "failed"])
+const attentionStates = new Set(["blocked", "retrying", "failed", "auth_expired"])
 const states: Record<string, [string, string]> = {
   running: ["Running", "运行中"],
   background: ["Background", "后台运行"],
   blocked: ["Waiting for authorization", "等待授权"],
   retrying: ["Retrying", "重试中"],
   failed: ["Failed", "失败"],
+  auth_expired: ["Credentials expired", "凭证已失效"],
   exited: ["Exited", "已退出"],
   stopped: ["Stopped", "已停止"],
   paused: ["Paused", "已暂停"],
@@ -168,7 +169,7 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
 }
 
 function JobState({ job }: { job: Job }) {
-  const tone = job.state === "failed" ? "bad" : attentionStates.has(job.state) ? "pending"
+  const tone = job.state === "failed" || job.state === "auth_expired" ? "bad" : attentionStates.has(job.state) ? "pending"
     : activeStates.has(job.state) ? "good" : "neutral"
   return <span className={"state " + tone} data-state-value={job.state}><i aria-hidden="true" />
     {states[job.state] ? t(...states[job.state]) : label(job.state)}

@@ -139,7 +139,7 @@ func (s *Server) createDefaults(input lifecycle.Create, boot templates.Spec, imp
 
 func (s *Server) systemNetwork(input lifecycle.Create, defaults settings, desktop bool) (*rt.LaunchNetwork, error) {
 	if input.Placement != nil || s.remoteRuntime(input.RuntimeInstanceID) {
-		if input.Network == nil && defaults.NetworkID == "" {
+		if input.Network == nil && defaults.NetworkID == "" && defaults.NetworkMode == "" {
 			return nil, nil
 		}
 		network := rt.LaunchNetwork{NetworkID: defaults.NetworkID, Mode: defaults.NetworkMode}

@@ -174,7 +174,7 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 				v.Capabilities[rt.FullStateOperationCapability(kind)] = s.NativeForkCapability(*b, kind)
 			}
 			if boot.BootMode == rt.BootSystem {
-				dormantOK := b.PowerState == registry.PowerStopped ||
+				dormantOK := (b.PowerState == registry.PowerStopped && b.ExecutionEpoch >= 1) ||
 					(b.PowerState == registry.PowerHibernated && b.LastCaptureID != "")
 				if dormantOK {
 					v.Capabilities["state.dormant_fork"] = rt.Capability{Status: "supported", Supported: true}

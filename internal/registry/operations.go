@@ -91,7 +91,17 @@ func (s *Store) GetOperationTx(ctx context.Context, tx *sql.Tx, id string) (Oper
 }
 
 func (s *Store) ListOperations(ctx context.Context, kind string, visible func(Operation) bool) ([]Operation, error) {
-	all, err := queryRows(ctx, s.reader, "SELECT "+operationColumns+" FROM operations WHERE (?='' OR kind IN (?,?)) ORDER BY created_at DESC,id", scanOperation, kind, kind, rt.VMRestore)
+	var (
+		all []Operation
+		err error
+	)
+	if kind == "restore" {
+		all, err = queryRows(ctx, s.reader, "SELECT "+operationColumns+
+			" FROM operations WHERE kind IN (?,?,?) OR (kind=? AND json_extract(request_json,'$.action')='restore') ORDER BY created_at DESC,id",
+			scanOperation, "restore", rt.VMRestore, rt.VMRollback, rt.DiskBackupOperation)
+	} else {
+		all, err = queryRows(ctx, s.reader, "SELECT "+operationColumns+" FROM operations WHERE (?='' OR kind=?) ORDER BY created_at DESC,id", scanOperation, kind, kind)
+	}
 	if err != nil {
 		return nil, err
 	}

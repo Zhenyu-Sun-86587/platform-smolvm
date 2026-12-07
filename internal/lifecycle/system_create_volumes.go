@@ -188,6 +188,20 @@ func (j *Job) mountSystemVolumes(ctx context.Context, ref rt.ExecutionRef, inven
 	if !ok {
 		return false, j.fail(ctx, rt.ErrUnsupported)
 	}
+	retryable, err := mountVerifiedSystemVolumes(ctx, guest, ref, inventory, mounts)
+	if err != nil {
+		if retryable {
+			return false, j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
+		}
+		return false, j.fail(ctx, err)
+	}
+	return true, nil
+}
+
+func mountVerifiedSystemVolumes(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef, inventory rt.NativeInventory, mounts []volumes.Mount) (bool, error) {
+	if len(mounts) == 0 {
+		return false, nil
+	}
 	blocks := make([]*rt.NativeBlock, 0, len(inventory.Inventory.Devices))
 	for _, device := range inventory.Inventory.Devices {
 		if device.VirtioType == 2 && device.Block != nil {
@@ -200,26 +214,26 @@ func (j *Job) mountSystemVolumes(ctx context.Context, ref rt.ExecutionRef, inven
 			return a != nil && a.Role == "data" && a.AttachmentID == mount.AttachmentID && a.ExecutionEpoch == ref.ExecutionEpoch
 		})
 		if index < 1 || index > 25 {
-			return false, j.fail(ctx, &Failure{"VOLUME_MOUNT_UNVERIFIED", "the Worker inventory lacks the exact data device for the requested mount"})
+			return false, &Failure{"VOLUME_MOUNT_UNVERIFIED", "the Worker inventory lacks the exact data device for the requested mount"}
 		}
 		mode := "rw"
 		if blocks[index].ReadOnly {
 			mode = "ro"
 		}
 		exec := rt.ExecRequest{Command: []string{"/bin/sh", "-ec", mountSystemVolume, "mount-volume",
-			fmt.Sprintf("/dev/vd%c", 'a'+index), mount.Path, mode, fmt.Sprint(blocks[index].CapacityBytes)}, TimeoutSeconds: 12}
+			fmt.Sprintf("/dev/vd%c", 'a'+index), mount.Path, mode, fmt.Sprint(blocks[index].CapacityBytes)}, TimeoutSeconds: 20}
 		result, err := guest.GuestExec(ctx, ref, exec)
 		if err != nil {
 			if workerclient.RetryDelivery(err) || errors.Is(err, rt.ErrNotFound) {
-				return false, j.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
+				return true, err
 			}
-			return false, j.fail(ctx, err)
+			return false, err
 		}
 		if result.ExitCode != 0 {
-			return false, j.fail(ctx, &Failure{"VOLUME_MOUNT_FAILED", fmt.Sprintf("could not mount volume at %s: %s", mount.Path, strings.TrimSpace(string(result.Stderr)))})
+			return false, &Failure{"VOLUME_MOUNT_FAILED", fmt.Sprintf("could not mount volume at %s: %s", mount.Path, strings.TrimSpace(string(result.Stderr)))}
 		}
 	}
-	return true, nil
+	return false, nil
 }
 
 const mountSystemVolume = `
@@ -234,9 +248,40 @@ fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
 if test -z "$fs"; then
     parts=$(lsblk -lnpo NAME,TYPE -- "$disk" | awk '$2 == "part" { print $1 }')
     set -- $parts
-    test "$#" = 1 || { echo 'expected a filesystem on the data disk or one partition' >&2; exit 1; }
-    disk=$1
-    fs=$(blkid -p -s TYPE -o value -- "$disk")
+    if test "$#" = 0 && test "$mode" = rw; then
+        # Only initialize a verifiably blank (all-zero) disk; never wipe a non-zero or corrupted disk.
+        if python3 - "$disk" "$bytes" <<'PY'
+import sys
+path, size = sys.argv[1], int(sys.argv[2])
+chunk = 1 << 20
+zero = b"\x00" * chunk
+with open(path, "rb") as f:
+    spans = [(0, min(size, 4 << 20))]
+    if size > (4 << 20):
+        tail_start = max(4 << 20, size - (4 << 20))
+        if tail_start > (4 << 20):
+            mid = (size // 2) & ~4095
+            spans.append((mid, min(chunk, tail_start - mid)))
+        spans.append((tail_start, size - tail_start))
+    for off, length in spans:
+        f.seek(off)
+        rem = length
+        while rem > 0:
+            buf = f.read(min(chunk, rem))
+            if not buf or buf != zero[:len(buf)]:
+                sys.exit(1)
+            rem -= len(buf)
+PY
+        then
+            mkfs.ext4 -qF -m 0 -E lazy_itable_init=1,lazy_journal_init=1 -- "$disk" >/dev/null
+            fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
+        fi
+    fi
+    if test -z "$fs"; then
+        test "$#" = 1 || { echo 'expected a filesystem on the data disk or one partition' >&2; exit 1; }
+        disk=$1
+        fs=$(blkid -p -s TYPE -o value -- "$disk")
+    fi
 fi
 if source=$(findmnt -nr -o SOURCE --mountpoint "$target"); then
     test "$source" = "$disk" && findmnt -n --options "$mode" --mountpoint "$target" >/dev/null
