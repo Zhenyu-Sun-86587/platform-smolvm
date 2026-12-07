@@ -200,8 +200,9 @@ func Run(ctx context.Context, in, out *os.File, m *Model) (err error) {
 		case "doctor":
 			m.Checks = deployops.Doctor(ctx, m.H, m.O)
 		case "run":
-			var runCtx context.Context
-			runCtx, cancel = context.WithCancel(ctx)
+			runCtx, runCancel := context.WithCancel(ctx)
+			defer runCancel()
+			cancel = runCancel
 			draw()
 			go func(plan deployops.Plan) {
 				r, e := plan.Execute(runCtx, func(ev deployops.Event) { events <- ev })

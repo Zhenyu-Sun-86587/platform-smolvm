@@ -69,8 +69,7 @@ type V2Capabilities struct {
 
 type V2Receipt struct {
 	FilePath
-	Bytes int64 `json:"bytes"
-	"context"`
+	Bytes  int64  `json:"bytes"`
 	SHA256 string `json:"sha256"`
 }
 
