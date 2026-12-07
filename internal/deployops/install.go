@@ -526,12 +526,41 @@ func (e *engine) tlsPermissions() error {
 	}
 	return nil
 }
+func (e *engine) verifyMemoryHighInfinity() error {
+	if !HasWorker(e.h.Role) {
+		return nil
+	}
+	for _, unit := range []string{"smolvmdeep.slice", "deepfork-resourced.service", "deepfork-serve.service"} {
+		out, err := e.cmd("systemctl", "show", "-p", "LoadState", "-p", "MemoryHigh", unit)
+		if err != nil {
+			return fmt.Errorf("inspect %s cgroup invariant: %w", unit, err)
+		}
+		var loadState, memHigh string
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if v, ok := strings.CutPrefix(line, "LoadState="); ok {
+				loadState = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "MemoryHigh="); ok {
+				memHigh = strings.TrimSpace(v)
+			}
+		}
+		if loadState != "loaded" {
+			return fmt.Errorf("%s LoadState=%q (expected loaded)", unit, loadState)
+		}
+		if memHigh != "infinity" {
+			return fmt.Errorf("%s MemoryHigh=%q (expected infinity)", unit, memHigh)
+		}
+	}
+	return nil
+}
 func (e *engine) finish() error {
 	o := e.o
 	for _, s := range Probe(e.ctx, o).RequiredServices() {
 		if s.State != "active" {
 			return fmt.Errorf("%s is %s", s.Unit, s.State)
 		}
+	}
+	if err := e.verifyMemoryHighInfinity(); err != nil {
+		return err
 	}
 	if err := e.recordRelease(); err != nil {
 		return err

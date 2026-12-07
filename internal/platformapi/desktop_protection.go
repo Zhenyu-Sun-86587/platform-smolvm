@@ -140,6 +140,13 @@ func (s *Server) admitDesktop(ctx context.Context, id string, p auth.Principal) 
 		return session, s.verifyDesktop(ctx, id, p)
 	}
 	if !session.workerRev.Valid {
+		// Retire stale SQL-only desktop session on a managed route so viewer
+		// lists immediately reflect ended state and prompt reconnect.
+		_ = s.DB.Write(ctx, func(tx *sql.Tx) error {
+			_, _ = tx.ExecContext(ctx, `UPDATE leases SET state='released',revision=revision+1 WHERE id=? AND worker_revision IS NULL`, session.LeaseID)
+			_, _ = tx.ExecContext(ctx, `DELETE FROM desktop_sessions WHERE id=?`, session.ID)
+			return nil
+		})
 		return session, desktopEnded()
 	}
 	ack, err := desktopProtectionStatus(ctx, client, lifecycle.WorkerExecution(binding), session.LeaseID, session.leaseOwner)

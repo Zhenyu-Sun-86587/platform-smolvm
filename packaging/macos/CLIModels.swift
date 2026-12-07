@@ -136,7 +136,7 @@ struct Machine: Decodable, Equatable, Sendable {
         switch powerState {
         case "running", "standby": return true
         case "hibernated", "stopped", "unknown":
-            return supports("state.independent_fork") || supports("state.clone_ready")
+            return supports("state.dormant_fork") || supports("state.independent_fork") || supports("state.clone_ready")
         default: return false
         }
     }

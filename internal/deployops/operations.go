@@ -469,6 +469,9 @@ func (e *engine) verifyUpgrade() error {
 			return err
 		}
 	}
+	if err := e.verifyMemoryHighInfinity(); err != nil {
+		return err
+	}
 	if err := e.recordRelease(); err != nil {
 		return err
 	}

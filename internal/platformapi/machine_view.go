@@ -173,6 +173,15 @@ func (s *Server) viewMachine(ctx context.Context, m registry.Machine, refreshPol
 			for _, kind := range []string{rt.IndependentFork, rt.ForkBatch} {
 				v.Capabilities[rt.FullStateOperationCapability(kind)] = s.NativeForkCapability(*b, kind)
 			}
+			if boot.BootMode == rt.BootSystem {
+				dormantOK := b.PowerState == registry.PowerStopped ||
+					(b.PowerState == registry.PowerHibernated && b.LastCaptureID != "")
+				if dormantOK {
+					v.Capabilities["state.dormant_fork"] = rt.Capability{Status: "supported", Supported: true}
+				} else {
+					v.Capabilities["state.dormant_fork"] = rt.Capability{Status: "unsupported", Supported: false}
+				}
+			}
 			if boot.BootMode == rt.BootSystem && boot.ManagedSSH {
 				key, err := s.VerifiedNativeSSHKey(ctx, *b, lifecycle.SystemSSHPort)
 				if err != nil {

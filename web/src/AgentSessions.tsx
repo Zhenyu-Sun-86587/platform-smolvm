@@ -34,10 +34,11 @@ export function AgentsPage({ machines, revision }: { machines?: Machine[]; revis
 
 export function MachineAgentSessions({ machineId, machines, revision }: { machineId: string; machines?: Machine[]; revision: number }) {
   const [refresh, setRefresh] = useState(0)
+  const [harnessRefresh, setHarnessRefresh] = useState(0)
   const [selected, setSelected] = useState("")
   const [startOpen, setStartOpen] = useState(false)
   const list = useCollection<AgentSession>(`machines/${encodeURIComponent(machineId)}/agents`, revision + refresh)
-  const harnesses = useRemote<{ items: HarnessDescriptor[] }>(`machines/${encodeURIComponent(machineId)}/agent-harnesses`, revision)
+  const harnesses = useRemote<{ items: HarnessDescriptor[] }>(`machines/${encodeURIComponent(machineId)}/agent-harnesses`, revision + harnessRefresh)
   useEffect(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") setRefresh(value => value + 1)
@@ -54,8 +55,8 @@ export function MachineAgentSessions({ machineId, machines, revision }: { machin
   const selectedSession = list.items?.find(item => item.session_id === selected) ?? list.items?.find(active)
   return <>
     <Section title={t("Agent sessions", "智能体会话")} actions={<>
-      <Button variant="primary" onClick={() => setStartOpen(true)}><Play size={14} /> {t("New session", "新建会话")}</Button>
-      <Button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} /> {t("Refresh", "刷新")}</Button>
+      <Button variant="primary" onClick={() => { setHarnessRefresh(v => v + 1); setStartOpen(true) }}><Play size={14} /> {t("New session", "新建会话")}</Button>
+      <Button onClick={() => { setRefresh(value => value + 1); setHarnessRefresh(v => v + 1) }}><RefreshCw size={14} /> {t("Refresh", "刷新")}</Button>
     </>}>
       <Callout error={list.error} />
       {!list.items && !list.error && <Skeleton className="h-24" />}

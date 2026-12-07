@@ -223,6 +223,96 @@ func TestBoxdAgentEventStreamOrderGapCancelAndScope(t *testing.T) {
 	}
 }
 
+func TestAgentEventStreamHTTP2RevocationAndCancelBoundary(t *testing.T) {
+	guest := &boxdAgentEventsGuest{changed: make(chan struct{}), waiting: make(chan struct{}, 8)}
+	f := newM12StorageFixture(t, guest)
+	if _, err := f.DB.DB().Exec("UPDATE runtime_bindings SET power_state='running' WHERE id='m12-binding'"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	principal, err := f.Auth.Authenticate(ctx, f.readToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.DB.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	if err := agentsindex.Insert(ctx, tx, agentsindex.Record{Session: agentsindex.Session{
+		ID: "a_events", MachineID: m12TestMachine, BindingGeneration: 1, ExecutionEpoch: 1,
+		Harness: "codex", State: "running", CreatedAt: now, UpdatedAt: now,
+	}, PrincipalID: principal.ID, BindingID: "m12-binding", OwnerEpoch: "owner-epoch"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(f.Server)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	guest.publish(5)
+	// Hammer rapid HTTP/2 stream open + immediate cancel to exercise AfterFunc vs handler return.
+	for i := 0; i < 8; i++ {
+		reqCtx, reqCancel := context.WithCancel(ctx)
+		req, err := http.NewRequestWithContext(reqCtx, "GET", srv.URL+"/v1/agents/a_events/events?after_seq=0", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = f.ManagementHost()
+		req.Header.Set("Authorization", "Bearer "+f.readToken)
+		req.Header.Set("Accept", agentEventStreamType)
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			reqCancel()
+			t.Fatal(err)
+		}
+		if res.ProtoMajor != 2 {
+			res.Body.Close()
+			reqCancel()
+			t.Fatalf("expected HTTP/2, got %s", res.Proto)
+		}
+		var page agentEventPage
+		_ = json.NewDecoder(res.Body).Decode(&page)
+		reqCancel()
+		res.Body.Close()
+	}
+
+	// Open a live HTTP/2 stream, revoke credential, and notify authorization watch.
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/agents/a_events/events?after_seq=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = f.ManagementHost()
+	req.Header.Set("Authorization", "Bearer "+f.readToken)
+	req.Header.Set("Accept", agentEventStreamType)
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.ProtoMajor != 2 || res.StatusCode != 200 {
+		t.Fatalf("unexpected HTTP/2 response: proto=%s status=%d", res.Proto, res.StatusCode)
+	}
+	dec := json.NewDecoder(res.Body)
+	var first agentEventPage
+	if err := dec.Decode(&first); err != nil || first.Next != 5 {
+		t.Fatalf("first HTTP/2 page: %+v %v", first, err)
+	}
+	if _, err := f.DB.DB().Exec("UPDATE credentials SET revoked_at=? WHERE id=?", time.Now().UnixMilli(), principal.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	f.DB.Notify("authorization")
+	var failed agentEventPage
+	if err := dec.Decode(&failed); err != nil || failed.Error == nil || failed.Error.Status != 401 {
+		t.Fatalf("HTTP/2 revocation frame: %+v %v", failed, err)
+	}
+}
+
 type boxdAgentInterruptGuest struct {
 	m12TestAdapter
 	rt.NativeGuestControl

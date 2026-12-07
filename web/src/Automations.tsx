@@ -3,7 +3,7 @@ import { NewAutomation } from "./features/machine/NewAutomation"
 import { friendlyText } from "./display"
 import { t } from "./i18n"
 import { Plus, ArrowUpRight, ListChecks, RefreshCw, Search, ZoomIn, ZoomOut } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { Machine } from "../../sdk/typescript/src/index"
 import { api, segment, useCollection } from "./api"
 import { Callout, label, Records, Section, time, useRemote } from "./common"
@@ -57,6 +57,7 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
 }) {
   const [creating, setCreating] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [descRefresh, setDescRefresh] = useState(0)
   const [filter, setFilter] = useState<Filter>("All")
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState(selectedId ?? "")
@@ -66,12 +67,19 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
   const jobKeys = list.items?.map(job => job.id).join(",") ?? ""
   const jobFingerprint = list.items?.map(job => `${job.id}:${job.state}:${job.entry_path}:${job.name ?? ""}`).join(",") ?? ""
   useEffect(() => setSelected(selectedId ?? ""), [selectedId, machineId])
+  const pendingDescRef = useRef(false)
   useEffect(() => {
     const id = setInterval(() => {
-      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+      if (document.visibilityState === "visible") {
+        setRefresh(value => value + 1)
+        if (pendingDescRef.current) setDescRefresh(v => v + 1)
+      }
     }, 4000)
     const onVisible = () => {
-      if (document.visibilityState === "visible") setRefresh(value => value + 1)
+      if (document.visibilityState === "visible") {
+        setRefresh(value => value + 1)
+        if (pendingDescRef.current) setDescRefresh(v => v + 1)
+      }
     }
     document.addEventListener("visibilitychange", onVisible)
     return () => {
@@ -97,7 +105,8 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
       if (!abort.signal.aborted) setDescriptions({})
     })
     return () => abort.abort()
-  }, [jobKeys, jobFingerprint, revision])
+  }, [jobKeys, jobFingerprint, revision, descRefresh])
+  pendingDescRef.current = Boolean(list.items?.some(job => !descriptions[job.id]?.name && !descriptions[job.id]?.summary))
   const machineNames = new Map(machines?.map(machine => [machine.machine_id, machine.name]))
   const query = search.trim().toLocaleLowerCase()
   const items = list.items?.filter(job => {
@@ -106,7 +115,10 @@ export function AutomationsPage({ machines, revision, machineId, selectedId, act
     return ((job.name ?? "") + " " + job.entry_path + " " + (descriptions[job.id]?.name ?? "")).toLocaleLowerCase().includes(query)
   })
   const item = list.items?.find(job => job.id === selected)
-  const refreshJobs = () => setRefresh(value => value + 1)
+  const refreshJobs = () => {
+    setRefresh(value => value + 1)
+    setDescRefresh(value => value + 1)
+  }
   const create = <Button variant="primary" onClick={() => setCreating(true)}><Plus size={14} />{t("New automation")}</Button>
   return <>
     {!machineId && <PageHeader icon={<ListChecks />} title={t("Automations")} description={t("Manage schedules and event-driven jobs on your machines.")} actions={create} />}
