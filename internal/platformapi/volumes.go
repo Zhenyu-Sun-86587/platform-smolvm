@@ -14,6 +14,7 @@ import (
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
+	"sandbox-platform/internal/runtime/workerclient"
 	"sandbox-platform/internal/volumes"
 )
 
@@ -229,6 +230,11 @@ func (s *Server) acceptVolume(w http.ResponseWriter, r *http.Request, p auth.Pri
 	req := registry.AcceptRequest{Kind: rt.VolumeOperation, MachineID: machine, ExpectedGeneration: generation,
 		Heavy: intent.Command.Action == "grow",
 		OnAccepted: func(ctx context.Context, tx *sql.Tx, op registry.Operation) error {
+			if intent.Command.Action == "attach" && intent.MountPath != "" && machine != "" {
+				if err := volumes.CheckMountOverlapTx(ctx, tx, p.ID, machine, intent.MountPath); err != nil {
+					return err
+				}
+			}
 			return s.DB.CheckVolumeMutationTx(ctx, tx, op, intent.VolumeID, intent.VolumeRoute)
 		}}
 	if machine == "" {
@@ -316,15 +322,6 @@ func (s *Server) volumeAttachmentRoutes() {
 			normalized, err := volumes.NormalizeMountPath(input.MountPath)
 			if err != nil {
 				return err
-			}
-			existing, err := volumes.ListAttachments(r.Context(), s.DB.ReadDB(), p.ID, r.PathValue("machine"))
-			if err != nil {
-				return err
-			}
-			for _, item := range existing {
-				if item.MountPath != "" && volumes.MountsOverlap(item.MountPath, normalized) {
-					return fmt.Errorf("%w: mount directory %s overlaps existing attachment %s", registry.ErrConflict, normalized, item.MountPath)
-				}
 			}
 			mountPath = normalized
 		}
@@ -468,15 +465,32 @@ func (s *Server) volumeJob(ctx context.Context, job *lifecycle.Job) error {
 			command.AttachmentID = "vatt_" + id
 		}
 	}
-	if command.Action == "detach" && liveRef != nil && job.Intent.Volume == nil {
-		if native, ok := job.Runtime.(rt.NativeControl); ok {
-			if guest, ok := job.Runtime.(rt.NativeGuestControl); ok {
-				if inventory, err := native.NativeInventory(ctx, *liveRef); err == nil {
-					if _, unmountErr := lifecycle.UnmountVerifiedSystemVolume(ctx, guest, *liveRef, inventory, command.AttachmentID); unmountErr != nil {
-						return unmountErr
-					}
-				}
+	if command.Action == "detach" && liveRef != nil {
+		native, ok := job.Runtime.(rt.NativeControl)
+		if !ok {
+			return &lifecycle.Failure{Code: "VOLUME_MOUNT_UNVERIFIED", Message: "live volume detach requires native VMM inventory"}
+		}
+		guest, ok := job.Runtime.(rt.NativeGuestControl)
+		if !ok {
+			return &lifecycle.Failure{Code: "VOLUME_MOUNT_UNVERIFIED", Message: "live volume detach requires guest agent control"}
+		}
+		inventory, err := native.NativeInventory(ctx, *liveRef)
+		if err != nil {
+			if workerclient.RetryDelivery(err) {
+				return job.AwaitWorkerChange(ctx, rt.OperationChange{}, err)
 			}
+			return err
+		}
+		if lifecycle.InventoryHasDataAttachment(inventory, *liveRef, command.AttachmentID) {
+			retryable, unmountErr := lifecycle.UnmountVerifiedSystemVolume(ctx, guest, *liveRef, inventory, command.AttachmentID)
+			if unmountErr != nil {
+				if retryable {
+					return job.AwaitWorkerChange(ctx, rt.OperationChange{}, unmountErr)
+				}
+				return unmountErr
+			}
+		} else if job.Intent.Volume == nil {
+			return &lifecycle.Failure{Code: "VOLUME_MOUNT_UNVERIFIED", Message: "attached data device was not found in live VM inventory"}
 		}
 	}
 	if job.Intent.Volume == nil {
@@ -518,42 +532,63 @@ func (s *Server) volumeJob(ctx context.Context, job *lifecycle.Job) error {
 		return err
 	}
 	job.Written = true
+	applyCatalog := func(ctx context.Context, tx *sql.Tx) error {
+		if err := volumes.Apply(ctx, tx, intent.VolumeRoute, intent.Name, consumerBinding.MachineID, consumerBinding.ID, command.AttachmentID, command.Action, receipt.Volume); err != nil {
+			return err
+		}
+		if command.Action == "attach" && intent.MountPath != "" {
+			if err := volumes.SetMountPath(ctx, tx, command.AttachmentID, intent.MountPath); err != nil {
+				return err
+			}
+		}
+		volume := receipt.Volume
+		return registry.AppendResourceEvent(ctx, tx, "operation", consumerBinding.MachineID, job.Op.ID, registry.ResourceEvent{
+			Kind: "volume", ID: volume.ID, Name: "volume.state_changed", Audience: "owner", OwnerID: volume.OwnerID,
+		}, lifecycle.JSON(map[string]any{"volume_id": volume.ID, "revision": volume.Revision, "state": volume.State, "action": command.Action}), false)
+	}
 	if command.Action == "attach" && intent.MountPath != "" && liveRef != nil {
 		native, hasNative := job.Runtime.(rt.NativeControl)
 		guest, hasGuest := job.Runtime.(rt.NativeGuestControl)
-		if hasNative && hasGuest {
-			inventory, invErr := native.NativeInventory(ctx, *liveRef)
-			if invErr != nil {
-				return invErr
+		if !hasNative || !hasGuest {
+			return job.Failed(ctx, registry.TransitionRequest{
+				Result: lifecycle.JSON(receipt),
+				Effect: registry.EffectPartial,
+				Error:  lifecycle.JSON(map[string]string{"code": "VOLUME_MOUNT_UNVERIFIED", "message": "volume attached, but live guest mount control is unavailable"}),
+				Apply:  applyCatalog,
+			})
+		}
+		inventory, invErr := native.NativeInventory(ctx, *liveRef)
+		if invErr != nil {
+			if workerclient.RetryDelivery(invErr) {
+				return job.AwaitWorkerChange(ctx, rt.OperationChange{}, invErr)
 			}
-			if _, mountErr := lifecycle.MountVerifiedSystemVolumes(ctx, guest, *liveRef, inventory, []volumes.Mount{{
-				AttachmentID: command.AttachmentID,
-				Path:         intent.MountPath,
-			}}); mountErr != nil {
-				// Keep the platform catalog synchronized with the Worker's committed attachment even if guest mount failed.
-				_ = job.StageApply(ctx, "volume_mount_failed", intent.VolumeID, func(ctx context.Context, tx *sql.Tx) error {
-					if err := volumes.Apply(ctx, tx, intent.VolumeRoute, intent.Name, consumerBinding.MachineID, consumerBinding.ID, command.AttachmentID, command.Action, receipt.Volume); err != nil {
-						return err
-					}
-					return volumes.SetMountPath(ctx, tx, command.AttachmentID, intent.MountPath)
-				})
-				return mountErr
+			return job.Failed(ctx, registry.TransitionRequest{
+				Result: lifecycle.JSON(receipt),
+				Effect: registry.EffectPartial,
+				Error:  lifecycle.JSON(map[string]string{"code": "VOLUME_MOUNT_UNVERIFIED", "message": invErr.Error()}),
+				Apply:  applyCatalog,
+			})
+		}
+		retryable, mountErr := lifecycle.MountVerifiedSystemVolumes(ctx, guest, *liveRef, inventory, []volumes.Mount{{
+			AttachmentID: command.AttachmentID,
+			Path:         intent.MountPath,
+		}})
+		if mountErr != nil {
+			if retryable {
+				return job.AwaitWorkerChange(ctx, rt.OperationChange{}, mountErr)
 			}
+			code := "VOLUME_MOUNT_FAILED"
+			var failure *lifecycle.Failure
+			if errors.As(mountErr, &failure) && failure.Code != "" {
+				code = failure.Code
+			}
+			return job.Failed(ctx, registry.TransitionRequest{
+				Result: lifecycle.JSON(receipt),
+				Effect: registry.EffectPartial,
+				Error:  lifecycle.JSON(map[string]string{"code": code, "message": mountErr.Error()}),
+				Apply:  applyCatalog,
+			})
 		}
 	}
-	return job.Done(ctx, registry.TransitionRequest{Result: lifecycle.JSON(receipt), Effect: registry.EffectApplied,
-		Apply: func(ctx context.Context, tx *sql.Tx) error {
-			if err := volumes.Apply(ctx, tx, intent.VolumeRoute, intent.Name, consumerBinding.MachineID, consumerBinding.ID, command.AttachmentID, command.Action, receipt.Volume); err != nil {
-				return err
-			}
-			if command.Action == "attach" && intent.MountPath != "" {
-				if err := volumes.SetMountPath(ctx, tx, command.AttachmentID, intent.MountPath); err != nil {
-					return err
-				}
-			}
-			volume := receipt.Volume
-			return registry.AppendResourceEvent(ctx, tx, "operation", consumerBinding.MachineID, job.Op.ID, registry.ResourceEvent{
-				Kind: "volume", ID: volume.ID, Name: "volume.state_changed", Audience: "owner", OwnerID: volume.OwnerID,
-			}, lifecycle.JSON(map[string]any{"volume_id": volume.ID, "revision": volume.Revision, "state": volume.State, "action": command.Action}), false)
-		}})
+	return job.Done(ctx, registry.TransitionRequest{Result: lifecycle.JSON(receipt), Effect: registry.EffectApplied, Apply: applyCatalog})
 }

@@ -108,3 +108,92 @@ func TestCreateVolumePlacementAndExclusiveClaim(t *testing.T) {
 		t.Fatalf("cancelled creation still holds the volume: %q %v", next.ID, err)
 	}
 }
+
+func TestCheckMountOverlapAndCopyMountPath(t *testing.T) {
+	ctx := t.Context()
+	db, err := registry.Open(ctx, filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner, err := auth.New(db).Bootstrap(ctx, "owner", "volume-fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	organization, err := db.CurrentOrganization(ctx, owner.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := rt.VolumeRoute{RuntimeInstanceID: "fixture-serve", RuntimeBundleID: "fixture-bundle"}
+	if err := db.RegisterRuntime(ctx, rt.BundleRoute{InstanceID: route.RuntimeInstanceID, BundleID: route.RuntimeBundleID}, "fixture.sock", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureTemplate(ctx, registry.Template{ID: "fixture-system", Name: "System", Version: 1, ImageDigest: "sha256:fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := db.Control(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createMachine := func(name string) (string, string) {
+		op, _, err := db.Accept(ctx, registry.AcceptRequest{
+			Kind: "create", Name: name, TemplateID: "fixture-system", Key: name, Scope: "POST /v1/machines",
+			Epoch: ctl.ControlEpoch, PrincipalID: owner.ID, DesiredPower: "stopped",
+			OrganizationID: organization.ID, IdempotencyOrganizationID: organization.ID,
+			Request:          json.RawMessage(`{"boot_mode":"system","runtime_instance_id":"fixture-serve"}`),
+			UseCreateRuntime: true,
+			ResolveCreateDefaults: func(context.Context, *sql.Tx) (json.RawMessage, json.RawMessage, error) {
+				return json.RawMessage(`{"boot_mode":"system","runtime_instance_id":"fixture-serve"}`), nil, nil
+			},
+			AdmitRuntime: func(rt.BundleRoute, string) error { return nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op.MachineID, op.BindingID
+	}
+	parentMachine, parentBinding := createMachine("parent-vm")
+	childMachine, childBinding := createMachine("child-vm")
+
+	parentObs := rt.VolumeObservation{
+		ID: "vol_parent", OwnerID: owner.ID, Lifecycle: "persistent", Revision: 2, State: "available",
+		Attachments: []rt.VolumeAttachment{{ID: "vatt_parent", InstanceID: "inst_p", DeviceKey: "hotplug-rw-0", Mode: "rw", State: "reserved", Revision: 1}},
+	}
+	childObs := rt.VolumeObservation{
+		ID: "vol_child", OwnerID: owner.ID, Lifecycle: "persistent", Revision: 1, State: "available",
+		Attachments: []rt.VolumeAttachment{{ID: "vatt_child", InstanceID: "inst_c", DeviceKey: "hotplug-rw-0", Mode: "rw", State: "reserved", Revision: 1}},
+	}
+	tx, err := db.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := volumes.Apply(ctx, tx, route, "Parent", parentMachine, parentBinding, "vatt_parent", "attach", parentObs); err != nil {
+		t.Fatal(err)
+	}
+	if err := volumes.SetMountPath(ctx, tx, "vatt_parent", "/home/pock/data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := volumes.CheckMountOverlapTx(ctx, tx, owner.ID, parentMachine, "/home/pock/data/sub"); !errors.Is(err, registry.ErrConflict) {
+		t.Fatalf("expected conflict on overlapping mount, got %v", err)
+	}
+	if err := volumes.CheckMountOverlapTx(ctx, tx, owner.ID, parentMachine, "/home/pock/data2"); err != nil {
+		t.Fatalf("unexpected conflict on disjoint mount: %v", err)
+	}
+	if err := volumes.Apply(ctx, tx, route, "Child", childMachine, childBinding, "vatt_child", "attach", childObs); err != nil {
+		t.Fatal(err)
+	}
+	if err := volumes.CopyMountPath(ctx, tx, parentBinding, "vatt_child", childObs); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	mounts, err := volumes.BindingMounts(ctx, db.ReadDB(), childBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mounts) != 1 || mounts[0].AttachmentID != "vatt_child" || mounts[0].Path != "/home/pock/data" {
+		t.Fatalf("child mounts = %+v, want vatt_child -> /home/pock/data", mounts)
+	}
+}

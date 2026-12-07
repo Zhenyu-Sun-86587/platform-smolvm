@@ -203,6 +203,22 @@ func MountVerifiedSystemVolumes(ctx context.Context, guest rt.NativeGuestControl
 	return mountVerifiedSystemVolumes(ctx, guest, ref, inventory, mounts)
 }
 
+// InventoryHasDataAttachment reports whether the live VMM inventory currently
+// holds the exact data volume attachment for the running execution epoch.
+func InventoryHasDataAttachment(inventory rt.NativeInventory, ref rt.ExecutionRef, attachmentID string) bool {
+	blocks := make([]*rt.NativeBlock, 0, len(inventory.Inventory.Devices))
+	for _, device := range inventory.Inventory.Devices {
+		if device.VirtioType == 2 && device.Block != nil {
+			blocks = append(blocks, device.Block)
+		}
+	}
+	index := slices.IndexFunc(blocks, func(block *rt.NativeBlock) bool {
+		a := block.ManagedAttachment
+		return a != nil && a.Role == "data" && a.AttachmentID == attachmentID && a.ExecutionEpoch == ref.ExecutionEpoch
+	})
+	return index >= 1 && index <= 25
+}
+
 // UnmountVerifiedSystemVolume cleanly unmounts a data volume inside a running System guest before live hot-detach.
 func UnmountVerifiedSystemVolume(ctx context.Context, guest rt.NativeGuestControl, ref rt.ExecutionRef, inventory rt.NativeInventory, attachmentID string) (bool, error) {
 	blocks := make([]*rt.NativeBlock, 0, len(inventory.Inventory.Devices))
@@ -216,7 +232,7 @@ func UnmountVerifiedSystemVolume(ctx context.Context, guest rt.NativeGuestContro
 		return a != nil && a.Role == "data" && a.AttachmentID == attachmentID && a.ExecutionEpoch == ref.ExecutionEpoch
 	})
 	if index < 1 || index > 25 {
-		return false, nil
+		return false, &Failure{Code: "VOLUME_MOUNT_UNVERIFIED", Message: "attached data device was not found in live VM inventory"}
 	}
 	exec := rt.ExecRequest{
 		Command: []string{"/bin/sh", "-ec", unmountSystemVolume, "unmount-volume",
@@ -296,7 +312,6 @@ test "$mode" != ro || expected_ro=1
 test "$(blockdev --getro "$disk")" = "$expected_ro" || { echo 'data disk access differs' >&2; exit 1; }
 test "$(realpath -m -- "$target")" = "$target" || { echo 'mount directory resolves through a symbolic link' >&2; exit 1; }
 blockdev --flushbufs "$disk" 2>/dev/null || true
-fresh_format=0
 fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
 if test -z "$fs"; then
     parts=$(lsblk -lnpo NAME,TYPE -- "$disk" | awk '$2 == "part" { print $1 }')
@@ -326,8 +341,7 @@ with open(path, "rb") as f:
             rem -= len(buf)
 PY
         then
-            mkfs.ext4 -qF -m 0 -E lazy_itable_init=1,lazy_journal_init=1 -- "$disk" >/dev/null
-            fresh_format=1
+            mkfs.ext4 -qF -m 0 -L pock_init_chown -E lazy_itable_init=1,lazy_journal_init=1 -- "$disk" >/dev/null
             fs=$(blkid -p -s TYPE -o value -- "$disk" || :)
         fi
     fi
@@ -337,8 +351,17 @@ PY
         fs=$(blkid -p -s TYPE -o value -- "$disk")
     fi
 fi
+finish_init_chown() {
+    if test "$mode" = rw && test "$(blkid -p -s LABEL -o value -- "$disk" || :)" = pock_init_chown; then
+        if id -u pock >/dev/null 2>&1; then
+            chown pock:pock "$target"
+        fi
+        e2label "$disk" ""
+    fi
+}
 if source=$(findmnt -nr -o SOURCE --mountpoint "$target"); then
     test "$source" = "$disk" && findmnt -n --options "$mode" --mountpoint "$target" >/dev/null
+    finish_init_chown
     exit
 fi
 mkdir -p -- "$target"
@@ -349,9 +372,7 @@ case "$mode:$fs" in
     ro:btrfs) options=ro,nologreplay ;;
 esac
 mount -t "$fs" -o "$options" -- "$disk" "$target"
-if test "$fresh_format" = 1 && id -u pock >/dev/null 2>&1; then
-    chown pock:pock "$target"
-fi
+finish_init_chown
 findmnt -n --source "$disk" --mountpoint "$target" --options "$mode" >/dev/null
 `
 
@@ -359,13 +380,40 @@ const unmountSystemVolume = `
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 disk=$1
 test -b "$disk" || exit 0
-targets=$(findmnt -rn -o SOURCE,TARGET | awk -v d="$disk" '$1 == d || index($1, d) == 1 { print $2 }')
-if test -n "$targets"; then
-    sync
-    printf '%s\n' "$targets" | while IFS= read -r mp; do
-        test -n "$mp" || continue
-        umount "$mp"
-    done
-fi
+python3 - "$disk" <<'PY'
+import os, re, subprocess, sys
+
+disk = os.path.realpath(sys.argv[1])
+
+def unescape(s):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+targets = []
+with open("/proc/self/mountinfo", "r", encoding="utf-8", errors="surrogateescape") as f:
+    for line in f:
+        sep = line.find(" - ")
+        if sep < 0:
+            continue
+        left = line[:sep].split()
+        right = line[sep + 3:].split()
+        if len(left) < 5 or len(right) < 2:
+            continue
+        mountpoint = unescape(left[4])
+        source = unescape(right[1])
+        if not source.startswith("/dev/"):
+            continue
+        real_src = os.path.realpath(source)
+        if real_src == disk or (real_src.startswith(disk) and real_src[len(disk):len(disk) + 1].isdigit()):
+            targets.append(mountpoint)
+
+if targets:
+    subprocess.run(["sync"], check=True)
+    for mp in sorted(set(targets), key=len, reverse=True):
+        res = subprocess.run(["umount", mp], capture_output=True, text=True)
+        if res.returncode != 0:
+            if res.stderr:
+                sys.stderr.write(res.stderr)
+            sys.exit(res.returncode)
+PY
 blockdev --flushbufs "$disk" 2>/dev/null || true
 `

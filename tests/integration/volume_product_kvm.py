@@ -921,9 +921,34 @@ def hotplug_case(platform):
 
     # 1. Create a blank 64 MiB persistent volume and live hot-attach at ~/data while running.
     vol = product.volume("hot-data", size=64 * MIB)
-    lease = product.attach(machine, vol, "auto", mount_path="~/data")
+    idem_key = "hotplug-attach-idem-1"
+    view = platform.app(machine)
+    attach_headers = {
+        "If-Control-Epoch": platform.epoch,
+        "Idempotency-Key": idem_key,
+        "If-Match": f'"{view["revision"]}"',
+    }
+    attach_body = {
+        "volume_id": vol["volume_id"],
+        "device_key": "auto",
+        "mode": "rw",
+        "fork_policy": "clone",
+        "capture_policy": "include",
+        "mount_path": "~/data",
+        "expected_volume_revision": vol["revision"],
+        "expected_generation": view["binding_generation"],
+    }
+    first_ack = platform.app(machine + "/volume-attachments", "POST", attach_body, attach_headers, status=202)
+    first_op = wait_for(lambda: (op := platform.app("operations/" + first_ack["operation_id"]))["state"]
+                        in ("succeeded", "failed", "cancelled", "recovery_required") and op, timeout=175)
+    assert first_op["state"] == "succeeded", first_op
+    lease = next(item for item in first_op["result"]["volume"]["attachments"] if item["device_key"].startswith("hotplug-rw-"))
     assert lease["device_key"].startswith("hotplug-rw-"), lease
     assert lease["state"] == "attached", lease
+
+    # Verify Idempotency-Key replay after commit returns the original operation instead of mount_path overlap conflict.
+    replay_ack = platform.app(machine + "/volume-attachments", "POST", attach_body, attach_headers, status=202)
+    assert replay_ack["operation_id"] == first_op["operation_id"], (replay_ack, first_op)
 
     # Verify zero downtime: exact same VM PID and guest boot_id.
     assert platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"] == initial_pid
@@ -933,14 +958,16 @@ def hotplug_case(platform):
     listed = platform.app(machine + "/volume-attachments")["items"]
     assert len(listed) == 1 and listed[0]["mount_path"] == "/home/pock/data", listed
 
-    # Verify auto-formatted ext4, mounted at /home/pock/data, owned by pock:pock, writable by pock.
+    # Verify auto-formatted ext4, mounted at /home/pock/data, owned by pock:pock, writable by pock, and init label cleared.
     check = platform.guest(ref, ["/bin/sh", "-ec", """
         findmnt -rn -o FSTYPE,TARGET /home/pock/data
         stat -c '%U:%G' /home/pock/data
+        src=$(findmnt -rn -o SOURCE /home/pock/data)
+        echo "LABEL=$(blkid -p -s LABEL -o value -- "$src" || :)"
         su -s /bin/sh pock -c 'echo live-hotplug-ok > /home/pock/data/probe.txt'
         cat /home/pock/data/probe.txt
     """]).decode()
-    assert "ext4 /home/pock/data" in check and "pock:pock" in check and "live-hotplug-ok" in check, check
+    assert "ext4 /home/pock/data" in check and "pock:pock" in check and "live-hotplug-ok" in check and "LABEL=\n" in check, check
     print(f"Live hot-attach succeeded on {lease['device_key']} at /home/pock/data (same PID {initial_pid}).", flush=True)
 
     # 2. Verify busy-mount safety: holding a file open on /home/pock/data refuses live detach safely.
@@ -962,7 +989,19 @@ def hotplug_case(platform):
     assert unmounted == "CLEAN", unmounted
     print("Live hot-detach unmounted and removed block device cleanly with zero downtime.", flush=True)
 
-    # 4. Re-hot-attach the same volume at ~/data2 and confirm probe.txt persisted intact.
+    # 4. Re-hot-attach at a mount directory with spaces (~/my data) and cleanly hot-detach to verify lossless mountinfo parsing.
+    latest_vol = product.read_volume(vol["volume_id"])
+    space_lease = product.attach(machine, latest_vol, "auto", mount_path="~/my data")
+    space_probe = platform.guest(ref, ["/bin/cat", "/home/pock/my data/probe.txt"]).decode().strip()
+    assert space_probe == "live-hotplug-ok", space_probe
+    latest_vol = product.read_volume(vol["volume_id"])
+    product.applied("volume-attachments/" + space_lease["attachment_id"],
+                    {"expected_volume_revision": latest_vol["revision"]}, machine=machine, method="DELETE")
+    space_clean = platform.guest(ref, ["/bin/sh", "-ec", 'if findmnt -rn "/home/pock/my data" >/dev/null 2>&1; then echo STILL_MOUNTED; else echo CLEAN; fi']).decode().strip()
+    assert space_clean == "CLEAN", space_clean
+    print("Mount path with spaces attached and cleanly detached.", flush=True)
+
+    # 5. Re-hot-attach the same volume at ~/data2 and confirm probe.txt persisted intact.
     latest_vol = product.read_volume(vol["volume_id"])
     lease2 = product.attach(machine, latest_vol, "auto", mount_path="~/data2")
     persisted = platform.guest(ref, ["/bin/cat", "/home/pock/data2/probe.txt"]).decode().strip()
@@ -970,14 +1009,20 @@ def hotplug_case(platform):
     assert platform.native(f"/instances/{ref['instance_id']}/inventory")["execution"]["pid"] == initial_pid
     print(f"Re-hot-attach on {lease2['device_key']} at /home/pock/data2 preserved probe.txt.", flush=True)
 
-    # 5. Live Fork while hot-attached volume + empty hotplug slots are active!
+    # 6. Live Fork while hot-attached volume + empty hotplug slots are active, then cold restart child to verify mount_path persistence!
     platform.wait_capability(machine, "state.independent_fork")
     forked = product.applied(machine + "/forks", {"child_name": "Hotplug forked child", "require_independent": True}, machine=machine)
     child = "machines/" + forked["result"]["child_machine_id"]
     child_ref = product.execution(child)
     child_data = platform.guest(child_ref, ["/bin/cat", "/home/pock/data2/probe.txt"]).decode().strip()
     assert child_data == "live-hotplug-ok", child_data
-    print("Live Fork with hot-attached volume + dormant hotplug slots succeeded cleanly!", flush=True)
+    child_listed = platform.app(child + "/volume-attachments")["items"]
+    assert len(child_listed) == 1 and child_listed[0]["mount_path"] == "/home/pock/data2", child_listed
+    product.stop(child, child_ref)
+    child_restarted = product.start(child)
+    child_restarted_data = platform.guest(child_restarted, ["/bin/cat", "/home/pock/data2/probe.txt"]).decode().strip()
+    assert child_restarted_data == "live-hotplug-ok", child_restarted_data
+    print("Live Fork + cold restart preserved hot-attached volume and mount_path /home/pock/data2!", flush=True)
 
 
 def main():

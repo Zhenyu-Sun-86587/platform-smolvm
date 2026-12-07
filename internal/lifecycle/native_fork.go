@@ -618,8 +618,12 @@ func (j *Job) confirmForkChildren(ctx context.Context, receipt rt.OperationRecei
 			for _, projection := range projections {
 				for _, product := range projection.volumes {
 					child := projection.child
+					childAttachmentID := projection.attachments[product.ID]
 					if err := volumes.Apply(ctx, tx, product.VolumeRoute, product.Name, child.MachineID,
-						child.BindingID, projection.attachments[product.ID], "attach", product.VolumeObservation); err != nil {
+						child.BindingID, childAttachmentID, "attach", product.VolumeObservation); err != nil {
+						return err
+					}
+					if err := volumes.CopyMountPath(ctx, tx, j.Binding.ID, childAttachmentID, product.VolumeObservation); err != nil {
 						return err
 					}
 				}

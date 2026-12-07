@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"sandbox-platform/internal/registry"
@@ -215,6 +216,89 @@ func SetMountPath(ctx context.Context, tx *sql.Tx, attachmentID, mountPath strin
 	_, err := tx.ExecContext(ctx, `INSERT INTO volume_mount_paths(attachment_id,mount_path) VALUES(?,?)
 		ON CONFLICT(attachment_id) DO UPDATE SET mount_path=excluded.mount_path`, attachmentID, mountPath)
 	return err
+}
+
+// CheckMountOverlapTx verifies inside the operation acceptance transaction that
+// the requested normalized mount directory does not overlap an active attachment
+// on the machine. Running in OnAccepted ensures idempotent replays are never
+// rejected by their own committed attachment.
+func CheckMountOverlapTx(ctx context.Context, tx *sql.Tx, owner, machine, normalized string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT m.mount_path
+		FROM volume_attachments a
+		JOIN volumes v ON v.id=a.volume_id
+		JOIN volume_mount_paths m ON m.attachment_id=a.id
+		WHERE v.owner_id=? AND a.machine_id=? AND a.state='reserved'`, owner, machine)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			return err
+		}
+		if existing != "" && MountsOverlap(existing, normalized) {
+			return fmt.Errorf("%w: mount directory %s overlaps existing attachment %s", registry.ErrConflict, normalized, existing)
+		}
+	}
+	return rows.Err()
+}
+
+// CopyMountPath propagates a parent binding's guest mount directory to a forked
+// child attachment sharing the same device slot so later cold restarts auto-mount it.
+func CopyMountPath(ctx context.Context, tx *sql.Tx, parentBindingID, childAttachmentID string, observation rt.VolumeObservation) error {
+	if parentBindingID == "" || childAttachmentID == "" {
+		return nil
+	}
+	var deviceKey string
+	for _, lease := range observation.Attachments {
+		if lease.ID == childAttachmentID {
+			deviceKey = lease.DeviceKey
+			break
+		}
+	}
+	if deviceKey == "" {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT a.id, m.mount_path, v.worker_receipt_json
+		FROM volume_attachments a
+		JOIN volume_mount_paths m ON m.attachment_id=a.id
+		JOIN volumes v ON v.id=a.volume_id
+		WHERE a.binding_id=? AND a.state='reserved'`, parentBindingID)
+	if err != nil {
+		return err
+	}
+	var matchedPath string
+	for rows.Next() {
+		var parentAttID, mountPath, raw string
+		if err := rows.Scan(&parentAttID, &mountPath, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var parentObs rt.VolumeObservation
+		if err := json.Unmarshal([]byte(raw), &parentObs); err != nil {
+			rows.Close()
+			return err
+		}
+		for _, lease := range parentObs.Attachments {
+			if lease.ID == parentAttID && lease.DeviceKey == deviceKey {
+				matchedPath = mountPath
+				break
+			}
+		}
+		if matchedPath != "" {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if matchedPath == "" {
+		return nil
+	}
+	return SetMountPath(ctx, tx, childAttachmentID, matchedPath)
 }
 
 func applySnapshots(ctx context.Context, tx *sql.Tx, v rt.VolumeObservation) error {

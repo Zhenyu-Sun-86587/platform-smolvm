@@ -404,8 +404,12 @@ func (j *Job) publishDormantFork(ctx context.Context, control rt.NativeControl, 
 		ForkChildren: []registry.ForkChildTransition{{Ordinal: 0, State: "ready", Observation: &observation, ResourceProof: proof}},
 		Apply: func(ctx context.Context, tx *sql.Tx) error {
 			for _, product := range products {
+				childAttachmentID := receipt.StatePoint.ProductAttachments[product.ID]
 				if err := volumes.Apply(ctx, tx, product.VolumeRoute, product.Name, child.MachineID, child.ID,
-					receipt.StatePoint.ProductAttachments[product.ID], "attach", product.VolumeObservation); err != nil {
+					childAttachmentID, "attach", product.VolumeObservation); err != nil {
+					return err
+				}
+				if err := volumes.CopyMountPath(ctx, tx, j.Binding.ID, childAttachmentID, product.VolumeObservation); err != nil {
 					return err
 				}
 			}
