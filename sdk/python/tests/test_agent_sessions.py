@@ -263,6 +263,7 @@ class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
                     client._http = httpx.AsyncClient(**options)
                     async with client:
                         await exercise(client.agents)
+                self.assertEqual(delay.call_args.args[0]["interval"], 1)
 
     async def test_multi_account_and_machine_assignment(self):
         for client_type in (Client, AsyncClient):
@@ -324,7 +325,8 @@ class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
                 client._http = httpx.AsyncClient(**options)
                 async with client:
                     await exercise(client.agents)
-                self.assertEqual(delay.call_args.args[0]["interval"], 1)
+            self.assertIn(("PUT", "/v1/machines/m_1/agent-auth/codex"), seen)
+            self.assertIn(("POST", "/v1/agent-accounts/codex/agacct_2/sync"), seen)
 
 
 class BoxdAgentRunEventsTest(unittest.IsolatedAsyncioTestCase):
