@@ -265,8 +265,8 @@ done
 rmdir "$saved"
 APT
 fi
-guest /bin/sh -s <"$config"
 guest /bin/sh -s <"$legacy_login"
+guest /bin/sh -s <"$config"
 dns_profile install
 agent_dirs install
 if $desktop; then sh "$desktop_dir/install.sh" "$root"; fi
