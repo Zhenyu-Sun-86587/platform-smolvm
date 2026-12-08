@@ -36,7 +36,30 @@
 .methods { display: flex; gap: 3px; padding: 3px; flex-wrap: wrap; background: var(--muted); border: 1px solid var(--border); border-radius: 8px; }
 .methods button { flex: 1; border-radius: 5px; border: 0; background: none; color: var(--muted-foreground); font-size: 12px; }
 .methods button[aria-pressed=true] { background: var(--card); color: var(--foreground); box-shadow: 0 1px 3px #0002; }
-.authModal:global(.console-modal)[data-size] { --modal-width: 480px; max-height: 90dvh; overflow-y: auto; }
+.authModal:global(.console-modal)[data-size] { --modal-width: 560px; max-height: 90dvh; overflow-y: auto; }
+.toolbarRow, .footerRow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cardAccounts { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 5px; }
+.cardAccounts li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); padding: 4px 8px; border-radius: 6px; background: var(--muted); }
+.cardAccounts li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moreAccounts { justify-content: center !important; font-style: italic; }
+.accountList { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.accountRow { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.accountHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.accountInfo { display: grid; gap: 3px; min-width: 0; }
+.accountInfo small { color: var(--muted-foreground); font-size: 12px; }
+.badge, .metaBadge { display: inline-block; font-style: normal; font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); }
+.badge { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
+.metaBadge { color: var(--muted-foreground); }
+.inlineEdit { display: flex; gap: 6px; align-items: center; }
+.inlineEdit input { flex: 1; min-width: 0; }
+.inlineConfirm { display: grid; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--muted); font-size: 12px; }
+.machinePicker { display: grid; gap: 8px; }
+.pickerList { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; max-height: 220px; overflow: auto; }
+.pickerList li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.pickerList li:last-child { border-bottom: 0; }
+.pickerList small { color: var(--muted-foreground); }
+.machineControls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.accountSelect { max-width: 220px; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); }
 .results { padding: 0; list-style: none; margin: 0; border-top: 1px solid var(--border); max-height: 32vh; overflow: auto; }
 .results li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
 .results li span { color: var(--muted-foreground); }

@@ -151,18 +151,84 @@ export interface AgentLoginFlow {
   interval?: number
 }
 
+export interface AgentAccountMachineSync {
+  machine_id: string
+  machine_name: string
+  account_id?: string
+  account_label?: string
+  account_email?: string
+  synced: boolean
+  error?: string
+}
+
+export interface AgentAccountOption {
+  account_id: string
+  label: string
+  account_email: string
+  plan_label: string
+  auth_method: string
+  is_default: boolean
+}
+
+export interface AgentLoginAccount {
+  account_id: string
+  provider: AgentLoginProvider
+  label: string
+  account_email: string
+  plan_label: string
+  auth_method: string
+  is_default: boolean
+  expires_at?: string | null
+  updated_at?: string | null
+  last_synced_at?: string | null
+  synced_machine_count: number
+  assigned_machine_ids: string[]
+  synced_machines: AgentAccountMachineSync[]
+  sync_errors: AgentAccountMachineSync[]
+}
+
 export interface AgentLoginStatus {
   provider: AgentLoginProvider
   connected: boolean
+  default_account_id?: string
+  account_count?: number
   account_email: string
+  plan_label?: string
   auth_method: string
   auto_sync: boolean
   supported_methods: string[]
+  accounts?: AgentLoginAccount[]
+}
+
+export type AgentMachineAssignmentMode = "default" | "account" | "disabled"
+
+export interface MachineAgentAuthStatus {
+  provider: AgentLoginProvider
+  account_connected: boolean
+  account_id?: string
+  account_label?: string
+  account_email: string
+  assignment_mode: AgentMachineAssignmentMode
+  assigned_account_id?: string
+  synced: boolean
+  synced_at?: string | null
+  last_error: string
+  target_paths: string[]
+  available_accounts: AgentAccountOption[]
+}
+
+export interface MachineAgentAuthResponse {
+  machine_id: string
+  items: MachineAgentAuthStatus[]
+  results?: AgentAccountMachineSync[]
 }
 
 const loginProvider = (provider: AgentLoginProvider) => provider === "claude" ? "claude-code" : provider
 
 const loginPath = (provider: AgentLoginProvider) => "agent-accounts/" + encodeURIComponent(loginProvider(provider))
+
+const loginAccountPath = (provider: AgentLoginProvider, accountId: string) =>
+  loginPath(provider) + "/" + encodeURIComponent(accountId)
 
 interface PendingAgentLogin {
   status: "pending"
@@ -226,9 +292,19 @@ async function verify<T>(read: () => Promise<T>, original: unknown, signal?: Abo
 export class AgentSessionsResource {
   constructor(private readonly client: Client) {}
 
-  startLogin(provider: AgentLoginProvider, options: Omit<WriteOptions, "method"> & { method?: AgentLoginMethod } = {}) {
-    const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options
-    return this.client.mutate<AgentLoginFlow>(loginPath(provider) + "/start", { method }, write)
+  startLogin(
+    provider: AgentLoginProvider,
+    options: Omit<WriteOptions, "method"> & { method?: AgentLoginMethod; label?: string; accountId?: string } = {},
+  ) {
+    const { method = provider === "codex" ? "device_code" : "oauth_pkce", label, accountId, ...write } = options
+    const body: Record<string, unknown> = { method }
+    if (label !== undefined) body.label = label
+    if (accountId !== undefined) body.account_id = accountId
+    return this.client.mutate<AgentLoginFlow>(loginPath(provider) + "/start", body, write)
+  }
+
+  listLogins(signal?: AbortSignal) {
+    return this.client.get<{ items: AgentLoginStatus[] }>("agent-accounts", signal)
   }
 
   async getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus> {
@@ -238,22 +314,129 @@ export class AgentSessionsResource {
     return status
   }
 
-  completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">) {
-    return this.client.mutate<AgentLoginStatus>(loginPath(provider) + "/complete",
-      { flow_id: flowId, code }, options)
+  completeLogin(
+    provider: AgentLoginProvider,
+    flowId: string,
+    code: string,
+    options?: Omit<WriteOptions, "method"> & { label?: string; accountId?: string; autoSync?: boolean; setDefault?: boolean },
+  ) {
+    const { label, accountId, autoSync, setDefault, ...write } = options ?? {}
+    const body: Record<string, unknown> = { flow_id: flowId, code }
+    if (label !== undefined) body.label = label
+    if (accountId !== undefined) body.account_id = accountId
+    if (autoSync !== undefined) body.auto_sync = autoSync
+    if (setDefault !== undefined) body.set_default = setDefault
+    return this.client.mutate<AgentLoginStatus>(loginPath(provider) + "/complete", body, write)
   }
 
-  waitForLogin(provider: "codex", flowId: string, options: Omit<WriteOptions, "method"> & { timeoutMs?: number } = {}): Promise<AgentLoginStatus> {
+  importLogin(
+    provider: AgentLoginProvider,
+    input: { credentialsJson?: unknown; setupToken?: string; accountEmail?: string; label?: string; accountId?: string; autoSync?: boolean; setDefault?: boolean },
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const body: Record<string, unknown> = input.setupToken !== undefined
+      ? { method: "setup_token", setup_token: input.setupToken, ...(input.accountEmail ? { account_email: input.accountEmail } : {}) }
+      : { method: "import", credentials_json: input.credentialsJson }
+    if (input.label !== undefined) body.label = input.label
+    if (input.accountId !== undefined) body.account_id = input.accountId
+    if (input.autoSync !== undefined) body.auto_sync = input.autoSync
+    if (input.setDefault !== undefined) body.set_default = input.setDefault
+    return this.client.mutate<AgentLoginStatus>(loginPath(provider) + "/complete", body, options)
+  }
+
+  waitForLogin(
+    provider: "codex",
+    flowId: string,
+    options: Omit<WriteOptions, "method"> & { timeoutMs?: number; label?: string; accountId?: string; autoSync?: boolean; setDefault?: boolean } = {},
+  ): Promise<AgentLoginStatus> {
     if (provider !== "codex") throw new TypeError("Device authorization wait is only available for Codex")
+    const { label, accountId, autoSync, setDefault, ...rest } = options
+    const body: Record<string, unknown> = { flow_id: flowId }
+    if (label !== undefined) body.label = label
+    if (accountId !== undefined) body.account_id = accountId
+    if (autoSync !== undefined) body.auto_sync = autoSync
+    if (setDefault !== undefined) body.set_default = setDefault
     return observeUntil<AgentLoginStatus | PendingAgentLogin>("agent login", flowId, async (signal, previous) => {
       if (previous && "status" in previous) await pause(1000 * Math.max(1, previous.interval ?? 1), signal)
-      return this.client.mutate("agent-accounts/codex/poll", { flow_id: flowId }, { ...options, signal })
+      return this.client.mutate("agent-accounts/codex/poll", body, { ...rest, signal })
     }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true) as Promise<AgentLoginStatus>
   }
 
-  logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">) {
-    return this.client.mutate<{ provider: AgentLoginProvider; disconnected: boolean }>(
-      loginPath(provider), {}, { ...options, method: "DELETE" })
+  updateLogin(
+    provider: AgentLoginProvider,
+    patch: { autoSync?: boolean; defaultAccountId?: string },
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const body: Record<string, unknown> = {}
+    if (patch.autoSync !== undefined) body.auto_sync = patch.autoSync
+    if (patch.defaultAccountId !== undefined) body.default_account_id = patch.defaultAccountId
+    return this.client.mutate<AgentLoginStatus>(loginPath(provider), body, { ...options, method: "PATCH" })
+  }
+
+  updateLoginAccount(
+    provider: AgentLoginProvider,
+    accountId: string,
+    patch: { label?: string; isDefault?: boolean },
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const body: Record<string, unknown> = {}
+    if (patch.label !== undefined) body.label = patch.label
+    if (patch.isDefault !== undefined) body.is_default = patch.isDefault
+    return this.client.mutate<AgentLoginStatus>(loginAccountPath(provider, accountId), body, { ...options, method: "PATCH" })
+  }
+
+  deployLoginAccount(
+    provider: AgentLoginProvider,
+    accountId: string,
+    target: { machineId?: string; machineIds?: string[]; allMachines?: boolean; assign?: boolean } = {},
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const body: Record<string, unknown> = {}
+    if (target.machineId !== undefined) body.machine_id = target.machineId
+    if (target.machineIds !== undefined) body.machine_ids = target.machineIds
+    if (target.allMachines) body.all_machines = true
+    if (target.assign !== undefined) body.assign = target.assign
+    return this.client.mutate<{ provider: AgentLoginProvider; account_id: string; results: AgentAccountMachineSync[] }>(
+      loginAccountPath(provider, accountId) + "/sync", body, options)
+  }
+
+  logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method"> & { accountId?: string }) {
+    const { accountId, ...write } = options ?? {}
+    const endpoint = accountId ? loginAccountPath(provider, accountId) : loginPath(provider)
+    return this.client.mutate<{ provider: AgentLoginProvider; account_id?: string; disconnected: boolean; summary?: AgentLoginStatus }>(
+      endpoint, {}, { ...write, method: "DELETE" })
+  }
+
+  getMachineAuth(machineId: string, signal?: AbortSignal) {
+    return this.client.get<MachineAgentAuthResponse>("machines/" + encodeURIComponent(machineId) + "/agent-auth", signal)
+  }
+
+  assignMachineAuth(
+    machineId: string,
+    provider: AgentLoginProvider,
+    assignment: { mode?: AgentMachineAssignmentMode; accountId?: string; sync?: boolean },
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const mode = assignment.mode ?? (assignment.accountId ? "account" : "default")
+    const body: Record<string, unknown> = { mode, sync: assignment.sync ?? true }
+    if (assignment.accountId !== undefined) body.account_id = assignment.accountId
+    return this.client.mutate<MachineAgentAuthResponse>(
+      "machines/" + encodeURIComponent(machineId) + "/agent-auth/" + encodeURIComponent(loginProvider(provider)),
+      body,
+      { ...options, method: "PUT" },
+    )
+  }
+
+  syncMachineAuth(
+    machineId: string,
+    target: { provider?: AgentLoginProvider; accountId?: string } = {},
+    options?: Omit<WriteOptions, "method">,
+  ) {
+    const body: Record<string, unknown> = {}
+    if (target.provider !== undefined) body.provider = loginProvider(target.provider)
+    if (target.accountId !== undefined) body.account_id = target.accountId
+    return this.client.mutate<MachineAgentAuthResponse>(
+      "machines/" + encodeURIComponent(machineId) + "/agent-auth/sync", body, options)
   }
 
   list(machineId: string, signal?: AbortSignal) {

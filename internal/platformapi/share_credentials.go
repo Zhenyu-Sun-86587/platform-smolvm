@@ -63,6 +63,9 @@ func (s *Server) WithPersonalCredentialsCleared(ctx context.Context, actor auth.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_account_deliveries WHERE machine_id=?", machineID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_machine_bindings WHERE machine_id=?", machineID); err != nil {
+			return err
+		}
 		return s.Auth.EnsureSharedCredentialsTx(ctx, tx, machineID)
 	})
 }
@@ -104,6 +107,13 @@ func (s *Server) prepareForkCredentials(ctx context.Context, sourceID string, ch
 		member = err == nil
 	}
 	vault := s.agentVault.ForOrganization(ownership.OrganizationID)
+	if samePrivateOwner && member {
+		_, _ = s.DB.DB().ExecContext(ctx, `INSERT OR IGNORE INTO agent_machine_bindings(organization_id,principal_id,provider,machine_id,account_id,mode,updated_at)
+			SELECT organization_id,principal_id,provider,?,account_id,mode,updated_at
+			FROM agent_machine_bindings
+			WHERE organization_id=? AND principal_id=? AND machine_id=?`,
+			child.MachineID, ownership.OrganizationID, ownership.OwnerPrincipalID, sourceID)
+	}
 	for _, provider := range agentauth.Providers {
 		if !samePrivateOwner || !member {
 			payload := agentauth.GuestDelivery{Provider: provider, Clean: true, ClearPersonal: true}
@@ -114,14 +124,21 @@ func (s *Server) prepareForkCredentials(ctx context.Context, sourceID string, ch
 		if !member {
 			continue
 		}
-		account, err := vault.Summary(ctx, s.DB.ReadDB(), ownership.OwnerPrincipalID, provider)
+		resolved, err := vault.ResolveMachineAccount(ctx, s.DB.ReadDB(), ownership.OwnerPrincipalID, provider, child.MachineID, false)
 		if err != nil {
 			return err
 		}
-		if !account.Connected || !account.Auto {
+		if resolved.AssignmentMode == "disabled" {
+			payload := agentauth.GuestDelivery{Provider: provider, Clean: true}
+			if err := payload.Apply(ctx, guest, ref); err != nil {
+				return err
+			}
 			continue
 		}
-		credential, _, connected, err := vault.Load(ctx, ownership.OwnerPrincipalID, provider)
+		if !resolved.HasAccount || !resolved.ShouldSync {
+			continue
+		}
+		credential, method, _, connected, err := vault.LoadAccount(ctx, ownership.OwnerPrincipalID, provider, resolved.AccountID)
 		if err != nil {
 			return err
 		}
@@ -129,7 +146,7 @@ func (s *Server) prepareForkCredentials(ctx context.Context, sourceID string, ch
 			continue
 		}
 		payload := agentauth.GuestDelivery{
-			Provider: provider, Credential: credential.File(provider), Setup: account.Method == "setup_token",
+			Provider: provider, Credential: credential.File(provider), Setup: method == "setup_token",
 			Email: credential.Email, AccountID: credential.AccountID,
 		}
 		if err := payload.Apply(ctx, guest, ref); err != nil {

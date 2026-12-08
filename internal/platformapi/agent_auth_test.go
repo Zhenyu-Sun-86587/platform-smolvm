@@ -334,3 +334,114 @@ func TestAgentAccountDeviceFlowHTTP(t *testing.T) {
 	f.request("GET", "/v1/machines/m_storage/agent-auth", "", "", token, 0, 404, nil)
 	f.request("POST", url+"/sync", `{"machine_id":"m_storage"}`, "foreign", token, 0, 404, nil)
 }
+
+func TestAgentMultiAccountAndMachineReplacement(t *testing.T) {
+	f, g, token := agentFixture(t)
+	const base = "/v1/agent-accounts/codex"
+	const machine = "/v1/machines/m_storage/agent-auth"
+	authFile := filepath.Join(g.home, ".codex/auth.json")
+
+	// 1. Add first Codex account (becomes default, auto-syncs to m_storage).
+	var sum agentauth.Summary
+	f.request("POST", base+"/complete",
+		`{"method":"import","label":"Personal","credentials_json":{"tokens":{"id_token":"id-a","access_token":"codex-token-A","refresh_token":"ref-a","account_id":"acct-a","email":"a@example.test"}}}`,
+		"add-a", token, 0, 200, &sum)
+	if sum.AccountCount != 1 || len(sum.Accounts) != 1 || sum.DefaultAccountID == "" {
+		t.Fatalf("expected 1 account with default: %+v", sum)
+	}
+	acctA := sum.Accounts[0].AccountID
+	if sum.Accounts[0].Label != "Personal" || !sum.Accounts[0].IsDefault {
+		t.Fatalf("unexpected account A: %+v", sum.Accounts[0])
+	}
+	data, err := os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-A")) {
+		t.Fatalf("expected token A in guest, got %q (%v)", string(data), err)
+	}
+
+	// 2. Add second Codex account without replacing default.
+	f.request("POST", base+"/complete",
+		`{"method":"import","label":"Work","credentials_json":{"tokens":{"id_token":"id-b","access_token":"codex-token-B","refresh_token":"ref-b","account_id":"acct-b","email":"b@example.test"}}}`,
+		"add-b", token, 0, 200, &sum)
+	if sum.AccountCount != 2 || len(sum.Accounts) != 2 || sum.DefaultAccountID != acctA {
+		t.Fatalf("expected 2 accounts keeping A default: %+v", sum)
+	}
+	var acctB string
+	for _, item := range sum.Accounts {
+		if item.AccountID != acctA {
+			acctB = item.AccountID
+		}
+	}
+	if acctB == "" {
+		t.Fatal("missing account B")
+	}
+	// Guest should still have default account A.
+	data, err = os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-A")) {
+		t.Fatalf("adding B should not overwrite default A on machine: %q (%v)", string(data), err)
+	}
+
+	// 3. Machine-side swap: pin m_storage to account B -> immediately replaces credential on guest.
+	var mResp struct {
+		Items []agentMachineStatus `json:"items"`
+	}
+	f.request("PUT", machine+"/codex", fmt.Sprintf(`{"mode":"account","account_id":%q}`, acctB), "pin-b", token, 0, 200, &mResp)
+	data, err = os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-B")) {
+		t.Fatalf("expected token B after machine swap, got %q (%v)", string(data), err)
+	}
+	var codexStatus agentMachineStatus
+	for _, item := range mResp.Items {
+		if item.Provider == agentauth.Codex {
+			codexStatus = item
+		}
+	}
+	if codexStatus.AssignmentMode != "account" || codexStatus.AssignedAccountID != acctB || !codexStatus.Synced || len(codexStatus.AvailableAccounts) != 2 {
+		t.Fatalf("unexpected machine status after pin B: %+v", codexStatus)
+	}
+
+	// 4. Account-side push: push account A to m_storage -> binds and replaces credential back to A.
+	f.request("POST", base+"/"+acctA+"/sync", `{"machine_ids":["m_storage"]}`, "push-a", token, 0, 200, nil)
+	data, err = os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-A")) {
+		t.Fatalf("expected token A after account push, got %q (%v)", string(data), err)
+	}
+
+	// 5. Replace account A credential in-place -> keeps acctA ID and updates guest.
+	f.request("POST", base+"/complete",
+		fmt.Sprintf(`{"method":"import","account_id":%q,"credentials_json":{"tokens":{"id_token":"id-a2","access_token":"codex-token-A2","refresh_token":"ref-a2","account_id":"acct-a"}}}`, acctA),
+		"rotate-a", token, 0, 200, &sum)
+	if sum.AccountCount != 2 {
+		t.Fatalf("in-place replace should keep 2 accounts, got %d", sum.AccountCount)
+	}
+	data, err = os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-A2")) {
+		t.Fatalf("expected rotated token A2 on guest, got %q (%v)", string(data), err)
+	}
+
+	// 6. Reset machine to inherit default, then switch default to B -> machine rotates to B.
+	f.request("PUT", machine+"/codex", `{"mode":"default"}`, "reset-default", token, 0, 200, nil)
+	f.request("PATCH", base+"/"+acctB, `{"label":"Work Pro","is_default":true}`, "set-default-b", token, 0, 200, &sum)
+	if sum.DefaultAccountID != acctB {
+		t.Fatalf("expected default to switch to B: %+v", sum)
+	}
+	data, err = os.ReadFile(authFile)
+	if err != nil || !bytes.Contains(data, []byte("codex-token-B")) {
+		t.Fatalf("expected guest to rotate to new default B, got %q (%v)", string(data), err)
+	}
+
+	// 7. Disable Codex on machine -> cleans credential even while auto_sync=true.
+	f.request("PUT", machine+"/codex", `{"mode":"disabled"}`, "disable-m", token, 0, 200, nil)
+	if _, err := os.Stat(authFile); !os.IsNotExist(err) {
+		t.Fatalf("expected credential wiped when disabled on machine, stat err=%v", err)
+	}
+
+	// 8. Delete single account B -> promotes A back to default, keeping A intact.
+	var delResp struct {
+		AccountID string            `json:"account_id"`
+		Summary   agentauth.Summary `json:"summary"`
+	}
+	f.request("DELETE", base+"/"+acctB, `{}`, "delete-b", token, 0, 200, &delResp)
+	if delResp.AccountID != acctB || delResp.Summary.AccountCount != 1 || delResp.Summary.DefaultAccountID != acctA {
+		t.Fatalf("unexpected single-account delete receipt: %+v", delResp)
+	}
+}

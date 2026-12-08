@@ -145,3 +145,64 @@ func TestBoxdAgentSubscriptionCommands(t *testing.T) {
 		t.Fatalf("unexpected polls: %d", polls)
 	}
 }
+
+func TestAgentMultiAccountCLI(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if r.Method != "GET" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/control":
+			fmt.Fprint(w, `{"control_epoch":"fixture"}`)
+		case "GET /v1/agent-accounts":
+			fmt.Fprint(w, `{"items":[{"provider":"codex","connected":true,"account_count":2,"default_account_id":"agacct_1"}]}`)
+		case "POST /v1/agent-accounts/codex/complete":
+			if body["method"] != "import" || body["label"] != "Work" {
+				t.Errorf("unexpected import body: %v", body)
+			}
+			fmt.Fprint(w, `{"provider":"codex","connected":true,"account_count":2}`)
+		case "PATCH /v1/agent-accounts/codex/agacct_2":
+			fmt.Fprint(w, `{"provider":"codex","default_account_id":"agacct_2"}`)
+		case "POST /v1/agent-accounts/codex/agacct_2/sync":
+			fmt.Fprint(w, `{"provider":"codex","account_id":"agacct_2","results":[{"machine_id":"m_1","synced":true}]}`)
+		case "DELETE /v1/agent-accounts/codex/agacct_2":
+			fmt.Fprint(w, `{"provider":"codex","account_id":"agacct_2","disconnected":true}`)
+		case "GET /v1/machines/m_1/agent-auth":
+			fmt.Fprint(w, `{"machine_id":"m_1","items":[{"provider":"codex","assignment_mode":"account","assigned_account_id":"agacct_2","synced":true}]}`)
+		case "PUT /v1/machines/m_1/agent-auth/codex":
+			if body["mode"] != "account" || body["account_id"] != "agacct_2" {
+				t.Errorf("unexpected assign body: %v", body)
+			}
+			fmt.Fprint(w, `{"machine_id":"m_1","items":[{"provider":"codex","assignment_mode":"account","assigned_account_id":"agacct_2","synced":true}]}`)
+		case "POST /v1/machines/m_1/agent-auth/sync":
+			fmt.Fprint(w, `{"machine_id":"m_1","items":[{"provider":"codex","synced":true}]}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(400)
+		}
+	})
+	for _, tc := range []struct {
+		args  []string
+		stdin string
+		want  string
+	}{
+		{[]string{"list"}, "", `"account_count":2`},
+		{[]string{"list", "codex"}, "", `"default_account_id":"agacct_1"`},
+		{[]string{"import", "codex", "--label", "Work"}, `{"access_token":"tok"}`, `"account_count":2`},
+		{[]string{"set-default", "codex", "agacct_2"}, "", `"default_account_id":"agacct_2"`},
+		{[]string{"rename", "codex", "agacct_2", "Team"}, "", `"default_account_id":"agacct_2"`},
+		{[]string{"deploy", "codex", "agacct_2", "--machine", "m_1"}, "", `"account_id":"agacct_2"`},
+		{[]string{"machine-status", "m_1"}, "", `"assigned_account_id":"agacct_2"`},
+		{[]string{"assign", "m_1", "codex", "--account", "agacct_2"}, "", `"assigned_account_id":"agacct_2"`},
+		{[]string{"sync", "m_1", "--provider", "codex", "--account", "agacct_2"}, "", `"synced":true`},
+		{[]string{"revoke", "codex", "--account", "agacct_2"}, "", `"disconnected":true`},
+	} {
+		out, stderr, code := runCLI(t, handler, append([]string{"--json", "agent", "login"}, tc.args...), strings.NewReader(tc.stdin))
+		if code != 0 || !strings.Contains(out, tc.want) {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", tc.args, code, out, stderr)
+		}
+	}
+}

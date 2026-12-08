@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Cable, ChevronRight, Search } from "lucide-react"
 import { api } from "./api"
 import { Callout } from "./common"
-import { providers, useAccounts } from "./AgentAuthModal"
+import { accountDisplayName, providers, useAccounts } from "./AgentAuthModal"
 import type { Account, Provider } from "./AgentAuthModal"
 import { PreviewBrandLogo } from "./features/catalog/PreviewBrandLogo"
 import { t } from "./i18n"
@@ -45,7 +45,7 @@ export function IntegrationCatalog({ connect, query, setQuery, project }: {
     </div>
     <Callout error={error}/>
     {shownAgents.length > 0 && <section className={styles.catalogSection} aria-labelledby="agent-subscriptions"><h2 id="agent-subscriptions">{t("Coding agent subscriptions")}</h2>
-      <p>{t("Sign in once to sync to all your private machines.")}</p>
+      <p>{t("Connect one or more accounts per provider, choose a default, and deploy or replace accounts on any private machine.")}</p>
       <div className={styles.grid}>{shownAgents.map(provider =>
         <SubscriptionCard key={provider.id} provider={provider} account={accounts?.find(item => item.provider === provider.id)}/>)}</div>
     </section>}
@@ -88,17 +88,35 @@ function SubscriptionCard({ provider, account }: {provider: Provider; account?: 
     try { await api.mutate("agent-accounts/" + provider.id, { auto_sync: next }, { method: "PATCH" }); refresh() }
     catch (problem) { setPendingAuto(undefined); setError(problem) } finally { setBusy(false) }
   }
+  const entries = account?.accounts ?? []
+  const count = account?.account_count ?? entries.length
+  const defaultEntry = entries.find(e => e.is_default) ?? entries[0]
+  const statusText = !account
+    ? t(loadError ? "Accounts unavailable" : "Loading")
+    : !account.connected
+      ? t("Not connected")
+      : count > 1
+        ? `${t("Connected")} · ${count} ${t("accounts")}`
+        : `${t("Connected")}${defaultEntry ? " · " + accountDisplayName(defaultEntry) : account.account_email ? " · " + account.account_email : ""}`
+
   return <article className={styles.card} data-agent-provider={provider.id}>
     <PreviewBrandLogo logo={provider.logo} size={34}/>
     <h3>{provider.name}</h3>
-    <span className={styles.connected} data-connected={Boolean(account?.connected)}>{t(!account ? loadError ? "Accounts unavailable" : "Loading" : account.connected ? "Connected" : "Not connected")}{account?.account_email && " · " + account.account_email}</span>
+    <span className={styles.connected} data-connected={Boolean(account?.connected)}>{statusText}</span>
+    {entries.length > 0 && <ul className={styles.cardAccounts}>
+      {entries.slice(0, 3).map(entry => <li key={entry.account_id}>
+        <span>{accountDisplayName(entry)}</span>
+        {entry.is_default && <em className={styles.badge}>{t("Default")}</em>}
+      </li>)}
+      {entries.length > 3 && <li className={styles.moreAccounts}>+{entries.length - 3} {t("more")}</li>}
+    </ul>}
     <div className={styles.cardBottom}><label className={styles.check}><input type="checkbox" role="switch" checked={auto}
       disabled={!account || !canManage || busy} onChange={event => void toggle(event.target.checked)}/>{t("Auto-sync")}</label>
       <div className={styles.actions}>{account?.connected ? <>
-        <Button size="sm" disabled={busy || !canManage} onClick={() => open(provider, "sync")}>{t("Sync to machines")}</Button>
-        <Button size="sm" disabled={busy || !canManage} onClick={() => open(provider)}>{t("Manage")}</Button>
-        <Button size="sm" variant="ghost" disabled={busy || !canManage} onClick={() => open(provider, "disconnect")}>{t("Disconnect")}</Button></> :
-        <Button size="sm" disabled={!account || !canManage} onClick={() => open(provider, undefined, preference)}>{t("Connect account")}</Button>}</div></div>
+        <Button size="sm" disabled={busy || !canManage} onClick={() => open(provider, "sync")}>{t("Deploy to machines")}</Button>
+        <Button size="sm" disabled={busy || !canManage} onClick={() => open(provider, "manage")}>{t("Manage")}</Button>
+        <Button size="sm" variant="ghost" disabled={busy || !canManage} onClick={() => open(provider, "add")}>+ {t("Add")}</Button></> :
+        <Button size="sm" disabled={!account || !canManage} onClick={() => open(provider, "add", preference)}>{t("Connect account")}</Button>}</div></div>
     <Callout error={error}/>
   </article>
 }

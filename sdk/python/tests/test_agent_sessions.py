@@ -263,6 +263,67 @@ class BoxdAgentLoginTest(unittest.IsolatedAsyncioTestCase):
                     client._http = httpx.AsyncClient(**options)
                     async with client:
                         await exercise(client.agents)
+
+    async def test_multi_account_and_machine_assignment(self):
+        for client_type in (Client, AsyncClient):
+            seen = []
+
+            def handle(request):
+                path = request.url.path
+                seen.append((request.method, path))
+                if path.endswith("/control"):
+                    return httpx.Response(200, json={"control_epoch": "fixture"})
+                if request.method == "GET" and path == "/v1/agent-accounts":
+                    return httpx.Response(200, json={"items": [{"provider": "codex", "connected": True, "account_count": 2}]})
+                if request.method == "POST" and path == "/v1/agent-accounts/codex/complete":
+                    body = json.loads(request.content)
+                    self.assertEqual(body["method"], "import")
+                    self.assertEqual(body["label"], "Work")
+                    return httpx.Response(200, json={"provider": "codex", "connected": True, "account_count": 2})
+                if request.method == "PATCH" and path == "/v1/agent-accounts/codex/agacct_2":
+                    return httpx.Response(200, json={"provider": "codex", "default_account_id": "agacct_2"})
+                if request.method == "POST" and path == "/v1/agent-accounts/codex/agacct_2/sync":
+                    body = json.loads(request.content)
+                    self.assertEqual(body["machine_ids"], ["m_1"])
+                    return httpx.Response(200, json={"provider": "codex", "account_id": "agacct_2", "results": [{"machine_id": "m_1", "synced": True}]})
+                if request.method == "GET" and path == "/v1/machines/m_1/agent-auth":
+                    return httpx.Response(200, json={"machine_id": "m_1", "items": [{"provider": "codex", "assignment_mode": "account", "assigned_account_id": "agacct_2"}]})
+                if request.method == "PUT" and path == "/v1/machines/m_1/agent-auth/codex":
+                    body = json.loads(request.content)
+                    self.assertEqual(body, {"mode": "account", "account_id": "agacct_2", "sync": True})
+                    return httpx.Response(200, json={"machine_id": "m_1", "items": [{"provider": "codex", "assignment_mode": "account", "assigned_account_id": "agacct_2", "synced": True}]})
+                if request.method == "POST" and path == "/v1/machines/m_1/agent-auth/sync":
+                    return httpx.Response(200, json={"machine_id": "m_1", "items": [{"provider": "codex", "synced": True}]})
+                if request.method == "DELETE" and path == "/v1/agent-accounts/codex/agacct_2":
+                    return httpx.Response(200, json={"provider": "codex", "account_id": "agacct_2", "disconnected": True})
+                raise AssertionError(f"Unexpected {request.method} {path}")
+
+            async def exercise(agents):
+                async def call(fn, *args, **kwargs):
+                    result = fn(*args, **kwargs)
+                    return await result if inspect.isawaitable(result) else result
+
+                self.assertEqual((await call(agents.list_logins))["items"][0]["account_count"], 2)
+                self.assertTrue((await call(agents.import_login, "codex", credentials_json={"access_token": "tok"}, label="Work"))["connected"])
+                self.assertEqual((await call(agents.update_login_account, "codex", "agacct_2", label="Team", is_default=True))["default_account_id"], "agacct_2")
+                self.assertEqual((await call(agents.deploy_login_account, "codex", "agacct_2", machine_ids=["m_1"], assign=True))["account_id"], "agacct_2")
+                self.assertEqual((await call(agents.get_machine_auth, "m_1"))["machine_id"], "m_1")
+                self.assertTrue((await call(agents.assign_machine_auth, "m_1", "codex", account_id="agacct_2"))["items"][0]["synced"])
+                self.assertTrue((await call(agents.sync_machine_auth, "m_1", provider="codex", account_id="agacct_2"))["items"][0]["synced"])
+                self.assertTrue((await call(agents.logout, "codex", account_id="agacct_2"))["disconnected"])
+
+            client = client_type(AgentSessionsTest.origin, "fixture")
+            options = {"base_url": AgentSessionsTest.origin + "/v1/", "transport": httpx.MockTransport(handle)}
+            if client_type is Client:
+                client._http.close()
+                client._http = httpx.Client(**options)
+                with client:
+                    await exercise(client.agents)
+            else:
+                await client._http.aclose()
+                client._http = httpx.AsyncClient(**options)
+                async with client:
+                    await exercise(client.agents)
                 self.assertEqual(delay.call_args.args[0]["interval"], 1)
 
 

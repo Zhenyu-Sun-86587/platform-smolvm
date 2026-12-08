@@ -3,6 +3,7 @@ import { checkedInteger, observeUntil, query } from "./streaming.js";
 import { pause } from "./transport.js";
 const loginProvider = (provider) => provider === "claude" ? "claude-code" : provider;
 const loginPath = (provider) => "agent-accounts/" + encodeURIComponent(loginProvider(provider));
+const loginAccountPath = (provider, accountId) => loginPath(provider) + "/" + encodeURIComponent(accountId);
 class AgentEventStreamError extends PlatformError {
 }
 const agentEventStream = "application/x-ndjson";
@@ -34,8 +35,16 @@ export class AgentSessionsResource {
         this.client = client;
     }
     startLogin(provider, options = {}) {
-        const { method = provider === "codex" ? "device_code" : "oauth_pkce", ...write } = options;
-        return this.client.mutate(loginPath(provider) + "/start", { method }, write);
+        const { method = provider === "codex" ? "device_code" : "oauth_pkce", label, accountId, ...write } = options;
+        const body = { method };
+        if (label !== undefined)
+            body.label = label;
+        if (accountId !== undefined)
+            body.account_id = accountId;
+        return this.client.mutate(loginPath(provider) + "/start", body, write);
+    }
+    listLogins(signal) {
+        return this.client.get("agent-accounts", signal);
     }
     async getLogin(provider, signal) {
         const { items } = await this.client.get("agent-accounts", signal);
@@ -45,19 +54,101 @@ export class AgentSessionsResource {
         return status;
     }
     completeLogin(provider, flowId, code, options) {
-        return this.client.mutate(loginPath(provider) + "/complete", { flow_id: flowId, code }, options);
+        const { label, accountId, autoSync, setDefault, ...write } = options ?? {};
+        const body = { flow_id: flowId, code };
+        if (label !== undefined)
+            body.label = label;
+        if (accountId !== undefined)
+            body.account_id = accountId;
+        if (autoSync !== undefined)
+            body.auto_sync = autoSync;
+        if (setDefault !== undefined)
+            body.set_default = setDefault;
+        return this.client.mutate(loginPath(provider) + "/complete", body, write);
+    }
+    importLogin(provider, input, options) {
+        const body = input.setupToken !== undefined
+            ? { method: "setup_token", setup_token: input.setupToken, ...(input.accountEmail ? { account_email: input.accountEmail } : {}) }
+            : { method: "import", credentials_json: input.credentialsJson };
+        if (input.label !== undefined)
+            body.label = input.label;
+        if (input.accountId !== undefined)
+            body.account_id = input.accountId;
+        if (input.autoSync !== undefined)
+            body.auto_sync = input.autoSync;
+        if (input.setDefault !== undefined)
+            body.set_default = input.setDefault;
+        return this.client.mutate(loginPath(provider) + "/complete", body, options);
     }
     waitForLogin(provider, flowId, options = {}) {
         if (provider !== "codex")
             throw new TypeError("Device authorization wait is only available for Codex");
+        const { label, accountId, autoSync, setDefault, ...rest } = options;
+        const body = { flow_id: flowId };
+        if (label !== undefined)
+            body.label = label;
+        if (accountId !== undefined)
+            body.account_id = accountId;
+        if (autoSync !== undefined)
+            body.auto_sync = autoSync;
+        if (setDefault !== undefined)
+            body.set_default = setDefault;
         return observeUntil("agent login", flowId, async (signal, previous) => {
             if (previous && "status" in previous)
                 await pause(1000 * Math.max(1, previous.interval ?? 1), signal);
-            return this.client.mutate("agent-accounts/codex/poll", { flow_id: flowId }, { ...options, signal });
+            return this.client.mutate("agent-accounts/codex/poll", body, { ...rest, signal });
         }, state => !("status" in state), { timeoutMs: options.timeoutMs ?? 900000, signal: options.signal }, true);
     }
+    updateLogin(provider, patch, options) {
+        const body = {};
+        if (patch.autoSync !== undefined)
+            body.auto_sync = patch.autoSync;
+        if (patch.defaultAccountId !== undefined)
+            body.default_account_id = patch.defaultAccountId;
+        return this.client.mutate(loginPath(provider), body, { ...options, method: "PATCH" });
+    }
+    updateLoginAccount(provider, accountId, patch, options) {
+        const body = {};
+        if (patch.label !== undefined)
+            body.label = patch.label;
+        if (patch.isDefault !== undefined)
+            body.is_default = patch.isDefault;
+        return this.client.mutate(loginAccountPath(provider, accountId), body, { ...options, method: "PATCH" });
+    }
+    deployLoginAccount(provider, accountId, target = {}, options) {
+        const body = {};
+        if (target.machineId !== undefined)
+            body.machine_id = target.machineId;
+        if (target.machineIds !== undefined)
+            body.machine_ids = target.machineIds;
+        if (target.allMachines)
+            body.all_machines = true;
+        if (target.assign !== undefined)
+            body.assign = target.assign;
+        return this.client.mutate(loginAccountPath(provider, accountId) + "/sync", body, options);
+    }
     logout(provider, options) {
-        return this.client.mutate(loginPath(provider), {}, { ...options, method: "DELETE" });
+        const { accountId, ...write } = options ?? {};
+        const endpoint = accountId ? loginAccountPath(provider, accountId) : loginPath(provider);
+        return this.client.mutate(endpoint, {}, { ...write, method: "DELETE" });
+    }
+    getMachineAuth(machineId, signal) {
+        return this.client.get("machines/" + encodeURIComponent(machineId) + "/agent-auth", signal);
+    }
+    assignMachineAuth(machineId, provider, assignment, options) {
+        const mode = assignment.mode ?? (assignment.accountId ? "account" : "default");
+        const body = { mode, sync: assignment.sync ?? true };
+        if (assignment.accountId !== undefined)
+            body.account_id = assignment.accountId;
+        return this.client.mutate("machines/" + encodeURIComponent(machineId) + "/agent-auth/" + encodeURIComponent(loginProvider(provider)), body, { ...options, method: "PUT" });
+    }
+    syncMachineAuth(machineId, target = {}, options) {
+        const body = {};
+        if (target.provider !== undefined)
+            body.provider = loginProvider(target.provider);
+        if (target.accountId !== undefined)
+            body.account_id = target.accountId;
+        return this.client.mutate("machines/" + encodeURIComponent(machineId) + "/agent-auth/sync", body, options);
     }
     list(machineId, signal) {
         return this.client.pages(machinePath(machineId), 100, signal);

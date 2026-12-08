@@ -151,8 +151,10 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		INSERT INTO composio_connections(id,organization_id,principal_id,provider_user_id,toolkit,alias,status,connected_account_id,authorize_key,authorize_request,expires_at,updated_at)
 		  VALUES ('appconn_selected',?,?,'owner-user','github','work','active','ca_selected','selected','{}',0,0),
 		         ('appconn_foreign',?,'other-owner','other-user','github','work','active','ca_foreign','foreign','{}',0,0);
-		INSERT INTO agent_accounts(organization_id,principal_id,provider,secret,method,email,plan,expires_at,auto_sync,version,updated_at)
-		  VALUES (?,?,'codex',X'01','import','','',0,0,1,0)`, org.ID, owner.ID, org.ID, org.ID, owner.ID); err != nil {
+		INSERT INTO agent_accounts(id,organization_id,principal_id,provider,label,is_default,secret,secret_aad,method,email,plan,expires_at,version,created_at,updated_at)
+		  VALUES ('agacct_codex_fixture',?,?,'codex','',1,X'01','','import','','',0,1,0,0);
+		INSERT INTO agent_provider_settings(organization_id,principal_id,provider,auto_sync,updated_at)
+		  VALUES (?,?,'codex',0,0)`, org.ID, owner.ID, org.ID, org.ID, owner.ID, org.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	specCreate := func(name, spec string) string {
@@ -190,7 +192,7 @@ func TestMachineGuestAccessFromWarmCreate(t *testing.T) {
 		t.Fatalf("first boot did not have the selected personal connection: %+v, %v", bound, err)
 	}
 	ready = completeWarmFixture(t, db, ready.ID)
-	targets, err := s.agentTargets(ctx, org.ID, owner.ID, ready.MachineID)
+	targets, err := s.agentTargets(ctx, org.ID, owner.ID, []string{ready.MachineID})
 	if err != nil || len(targets) != 1 || !slices.Equal(targets[0].SpecAgents, []string{"codex"}) {
 		t.Fatalf("agent reconciliation did not select the specified account: %+v, %v", targets, err)
 	}

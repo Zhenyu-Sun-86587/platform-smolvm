@@ -70,6 +70,7 @@ type Start struct {
 type Flow struct {
 	Start
 	State, Verifier, DeviceID string
+	Label, ReplaceAccountID   string
 }
 
 func random() string {
@@ -175,7 +176,10 @@ type CompleteInput struct {
 	SetupToken  string          `json:"setup_token,omitempty"`
 	Credentials json.RawMessage `json:"credentials_json,omitempty"`
 	Email       string          `json:"account_email,omitempty"`
+	Label       string          `json:"label,omitempty"`
+	AccountID   string          `json:"account_id,omitempty"`
 	AutoSync    *bool           `json:"auto_sync,omitempty"`
+	SetDefault  *bool           `json:"set_default,omitempty"`
 }
 
 func pastedCode(in CompleteInput, f Flow, c Client) (string, error) {

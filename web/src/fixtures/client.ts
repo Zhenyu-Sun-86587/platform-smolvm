@@ -208,7 +208,7 @@ export class FixtureClient extends Client {
     const method = init.method ?? "GET"
     if (method === "GET" && (key === "agent-accounts" || key.endsWith("/agent-auth"))) {
       return page(["claude-code", "codex", "antigravity"].map(provider =>
-        ({ provider, connected: false, auto_sync: true, account_connected: false, synced: false })))
+        ({ provider, connected: false, auto_sync: true, account_connected: false, synced: false, account_count: 0, accounts: [], assignment_mode: "default", available_accounts: [] })))
     }
     if (key === "integrations/composio/project") {
       if (method === "PUT") {

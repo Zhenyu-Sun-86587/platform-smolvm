@@ -194,6 +194,49 @@ test("Boxd SDK subscription authorization uses the provider's actual flow", asyn
   assert.equal((await agents.logout("claude")).disconnected, true)
 })
 
+test("Multi-account agent login management and per-machine replacement", async t => {
+  const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async (url, init) => {
+    const method = init.method ?? "GET"
+    const body = init.body ? JSON.parse(String(init.body)) : undefined
+    switch (method + " " + url.pathname) {
+      case "GET /v1/control": return Response.json({ control_epoch: "fixture" })
+      case "GET /v1/agent-accounts": return Response.json({ items: [{ provider: "codex", connected: true, account_count: 2 }] })
+      case "POST /v1/agent-accounts/codex/complete":
+        assert.equal(body.method, "import")
+        assert.equal(body.label, "Work")
+        return Response.json({ provider: "codex", connected: true, account_count: 2 })
+      case "PATCH /v1/agent-accounts/codex/agacct_2":
+        assert.deepEqual(body, { label: "Team", is_default: true })
+        return Response.json({ provider: "codex", connected: true, default_account_id: "agacct_2" })
+      case "POST /v1/agent-accounts/codex/agacct_2/sync":
+        assert.deepEqual(body, { machine_ids: ["m_1"], assign: true })
+        return Response.json({ provider: "codex", account_id: "agacct_2", results: [{ machine_id: "m_1", synced: true }] })
+      case "GET /v1/machines/m_1/agent-auth":
+        return Response.json({ machine_id: "m_1", items: [{ provider: "codex", assignment_mode: "account", assigned_account_id: "agacct_2", synced: true }] })
+      case "PUT /v1/machines/m_1/agent-auth/codex":
+        assert.deepEqual(body, { mode: "account", account_id: "agacct_2", sync: true })
+        return Response.json({ machine_id: "m_1", items: [{ provider: "codex", assignment_mode: "account", assigned_account_id: "agacct_2", synced: true }] })
+      case "POST /v1/machines/m_1/agent-auth/sync":
+        assert.deepEqual(body, { provider: "claude-code", account_id: "agacct_c1" })
+        return Response.json({ machine_id: "m_1", items: [{ provider: "claude-code", synced: true }] })
+      case "DELETE /v1/agent-accounts/codex/agacct_2":
+        return Response.json({ provider: "codex", account_id: "agacct_2", disconnected: true })
+      default:
+        assert.fail(`Unexpected ${method} ${url.pathname}`)
+    }
+  } })
+  t.after(() => client.close())
+  const agents = client.agents
+  assert.equal((await agents.listLogins()).items[0].account_count, 2)
+  assert.equal((await agents.importLogin("codex", { credentialsJson: { access_token: "tok" }, label: "Work" })).account_count, 2)
+  assert.equal((await agents.updateLoginAccount("codex", "agacct_2", { label: "Team", isDefault: true })).default_account_id, "agacct_2")
+  assert.equal((await agents.deployLoginAccount("codex", "agacct_2", { machineIds: ["m_1"], assign: true })).results[0].synced, true)
+  assert.equal((await agents.getMachineAuth("m_1")).items[0].assigned_account_id, "agacct_2")
+  assert.equal((await agents.assignMachineAuth("m_1", "codex", { accountId: "agacct_2" })).items[0].synced, true)
+  assert.equal((await agents.syncMachineAuth("m_1", { provider: "claude", accountId: "agacct_c1" })).items[0].synced, true)
+  assert.equal((await agents.logout("codex", { accountId: "agacct_2" })).disconnected, true)
+})
+
 test("Boxd watch exposes terminal authorization failure without reconnecting", async t => {
   let calls = 0
   const client = new BrowserClient("https://platform.invalid", "auth", { fetch: async () => {

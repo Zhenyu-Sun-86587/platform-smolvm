@@ -207,6 +207,44 @@ def _login_path(provider, action=""):
     return "agent-accounts/" + quote(_login_provider(provider), safe="") + action
 
 
+def _login_account_path(provider, account_id, action=""):
+    return _login_path(provider, "/" + quote(account_id, safe="") + action)
+
+
+def _login_complete_payload(base, *, label=None, account_id=None, auto_sync=None, set_default=None):
+    body = dict(base)
+    if label is not None:
+        body["label"] = label
+    if account_id is not None:
+        body["account_id"] = account_id
+    if auto_sync is not None:
+        body["auto_sync"] = bool(auto_sync)
+    if set_default is not None:
+        body["set_default"] = bool(set_default)
+    return body
+
+
+def _login_deploy_payload(*, machine_id=None, machine_ids=None, all_machines=False, assign=None):
+    body = {}
+    if machine_id is not None:
+        body["machine_id"] = machine_id
+    if machine_ids is not None:
+        body["machine_ids"] = list(machine_ids)
+    if all_machines:
+        body["all_machines"] = True
+    if assign is not None:
+        body["assign"] = bool(assign)
+    return body
+
+
+def _machine_assign_payload(*, account_id=None, mode=None, sync=True):
+    resolved_mode = mode or ("account" if account_id else "default")
+    body = {"mode": resolved_mode, "sync": bool(sync)}
+    if account_id is not None:
+        body["account_id"] = account_id
+    return body
+
+
 def _login_status(accounts, provider):
     for account in accounts["items"]:
         if account["provider"] == _login_provider(provider):
@@ -232,34 +270,98 @@ class AgentSessionsResource:
     def __init__(self, client):
         self._client = client
 
-    def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+    def start_login(self, provider: AgentLoginProvider, *, method=None, label=None, account_id=None, **options):
         """Start a Codex device flow or a browser authorization-code flow."""
         method = method or ("device_code" if provider == "codex" else "oauth_pkce")
-        return self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+        body = {"method": method}
+        if label is not None:
+            body["label"] = label
+        if account_id is not None:
+            body["account_id"] = account_id
+        return self._client.mutate(_login_path(provider, "/start"), body, **options)
+
+    def list_logins(self):
+        """List all coding agent subscription providers and their connected accounts."""
+        return self._client.get("agent-accounts")
 
     def get_login(self, provider: AgentLoginProvider):
         return _login_status(self._client.get("agent-accounts"), provider)
 
-    def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+    def complete_login(self, provider: AgentLoginProvider, flow_id, code, *, label=None, account_id=None, auto_sync=None, set_default=None, **options):
         """Submit the code or callback URL returned by browser authorization."""
-        return self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+        body = _login_complete_payload({"flow_id": flow_id, "code": code}, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
+        return self._client.mutate(_login_path(provider, "/complete"), body, **options)
 
-    def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+    def import_login(self, provider: AgentLoginProvider, *, credentials_json=None, setup_token=None, account_email=None, label=None, account_id=None, auto_sync=None, set_default=None, **options):
+        """Import credential JSON or a Claude setup token as a new account or in-place replacement."""
+        if setup_token is not None:
+            base = {"method": "setup_token", "setup_token": setup_token}
+            if account_email is not None:
+                base["account_email"] = account_email
+        else:
+            base = {"method": "import", "credentials_json": credentials_json}
+        body = _login_complete_payload(base, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
+        return self._client.mutate(_login_path(provider, "/complete"), body, **options)
+
+    def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, label=None, account_id=None, auto_sync=None, set_default=None, **options):
         if provider != "codex":
             raise ValueError("Device authorization wait is only available for Codex")
+        payload = _login_complete_payload({"flow_id": flow_id}, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
         deadline = monotonic() + timeout
         while monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 raise WaitCancelled("agent login", flow_id)
-            state = self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+            state = self._client.mutate(_login_path(provider, "/poll"), payload, **options)
             if state.get("status") != "pending":
                 return state
             delay = _login_wait_delay(state, deadline - monotonic())
             (cancel_event.wait if cancel_event is not None else sleep)(delay)
         raise WaitTimeout("agent login", flow_id)
 
-    def logout(self, provider: AgentLoginProvider, **options):
-        return self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
+    def update_login(self, provider: AgentLoginProvider, *, auto_sync=None, default_account_id=None, **options):
+        """Update provider-level auto-sync or default account."""
+        body = {}
+        if auto_sync is not None:
+            body["auto_sync"] = bool(auto_sync)
+        if default_account_id is not None:
+            body["default_account_id"] = default_account_id
+        return self._client.mutate(_login_path(provider), body, method="PATCH", **options)
+
+    def update_login_account(self, provider: AgentLoginProvider, account_id, *, label=None, is_default=None, **options):
+        """Rename an account or mark it as the default for its provider."""
+        body = {}
+        if label is not None:
+            body["label"] = label
+        if is_default is not None:
+            body["is_default"] = bool(is_default)
+        return self._client.mutate(_login_account_path(provider, account_id), body, method="PATCH", **options)
+
+    def deploy_login_account(self, provider: AgentLoginProvider, account_id, *, machine_id=None, machine_ids=None, all_machines=False, assign=None, **options):
+        """Deploy (and optionally bind/replace) a specific account onto private machines."""
+        body = _login_deploy_payload(machine_id=machine_id, machine_ids=machine_ids, all_machines=all_machines, assign=assign)
+        return self._client.mutate(_login_account_path(provider, account_id, "/sync"), body, **options)
+
+    def logout(self, provider: AgentLoginProvider, *, account_id=None, **options):
+        target = _login_account_path(provider, account_id) if account_id else _login_path(provider)
+        return self._client.mutate(target, {}, method="DELETE", **options)
+
+    def get_machine_auth(self, machine_id):
+        """Get coding agent subscription assignments and sync status for a machine."""
+        return self._client.get(_machine(machine_id) + "/agent-auth")
+
+    def assign_machine_auth(self, machine_id, provider: AgentLoginProvider, *, account_id=None, mode=None, sync=True, **options):
+        """Assign, replace, reset to default, or disable a provider's account on a machine."""
+        endpoint = _machine(machine_id) + "/agent-auth/" + quote(_login_provider(provider), safe="")
+        return self._client.mutate(endpoint, _machine_assign_payload(account_id=account_id, mode=mode, sync=sync), method="PUT", **options)
+
+    def sync_machine_auth(self, machine_id, *, provider: AgentLoginProvider | None = None, account_id=None, **options):
+        """Sync coding agent credentials to a machine (optionally replacing with account_id)."""
+        body = {}
+        if provider is not None:
+            body["provider"] = _login_provider(provider)
+        if account_id is not None:
+            body["account_id"] = account_id
+        return self._client.mutate(_machine(machine_id) + "/agent-auth/sync", body, **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)
@@ -508,25 +610,47 @@ class AsyncAgentSessionsResource:
     def __init__(self, client):
         self._client = client
 
-    async def start_login(self, provider: AgentLoginProvider, *, method=None, **options):
+    async def start_login(self, provider: AgentLoginProvider, *, method=None, label=None, account_id=None, **options):
         """Start a Codex device flow or a browser authorization-code flow."""
         method = method or ("device_code" if provider == "codex" else "oauth_pkce")
-        return await self._client.mutate(_login_path(provider, "/start"), {"method": method}, **options)
+        body = {"method": method}
+        if label is not None:
+            body["label"] = label
+        if account_id is not None:
+            body["account_id"] = account_id
+        return await self._client.mutate(_login_path(provider, "/start"), body, **options)
+
+    async def list_logins(self):
+        """List all coding agent subscription providers and their connected accounts."""
+        return await self._client.get("agent-accounts")
 
     async def get_login(self, provider: AgentLoginProvider):
         return _login_status(await self._client.get("agent-accounts"), provider)
 
-    async def complete_login(self, provider: AgentLoginProvider, flow_id, code, **options):
+    async def complete_login(self, provider: AgentLoginProvider, flow_id, code, *, label=None, account_id=None, auto_sync=None, set_default=None, **options):
         """Submit the code or callback URL returned by browser authorization."""
-        return await self._client.mutate(_login_path(provider, "/complete"), {"flow_id": flow_id, "code": code}, **options)
+        body = _login_complete_payload({"flow_id": flow_id, "code": code}, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
+        return await self._client.mutate(_login_path(provider, "/complete"), body, **options)
 
-    async def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, **options):
+    async def import_login(self, provider: AgentLoginProvider, *, credentials_json=None, setup_token=None, account_email=None, label=None, account_id=None, auto_sync=None, set_default=None, **options):
+        """Import credential JSON or a Claude setup token as a new account or in-place replacement."""
+        if setup_token is not None:
+            base = {"method": "setup_token", "setup_token": setup_token}
+            if account_email is not None:
+                base["account_email"] = account_email
+        else:
+            base = {"method": "import", "credentials_json": credentials_json}
+        body = _login_complete_payload(base, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
+        return await self._client.mutate(_login_path(provider, "/complete"), body, **options)
+
+    async def wait_for_login(self, provider: Literal["codex"], flow_id, *, timeout=900, cancel_event=None, label=None, account_id=None, auto_sync=None, set_default=None, **options):
         if provider != "codex":
             raise ValueError("Device authorization wait is only available for Codex")
+        payload = _login_complete_payload({"flow_id": flow_id}, label=label, account_id=account_id, auto_sync=auto_sync, set_default=set_default)
 
         async def poll():
             while True:
-                state = await self._client.mutate(_login_path(provider, "/poll"), {"flow_id": flow_id}, **options)
+                state = await self._client.mutate(_login_path(provider, "/poll"), payload, **options)
                 if state.get("status") != "pending":
                     return state
                 await asyncio.sleep(_login_wait_delay(state, timeout))
@@ -536,8 +660,50 @@ class AsyncAgentSessionsResource:
         except asyncio.TimeoutError as error:
             raise WaitTimeout("agent login", flow_id) from error
 
-    async def logout(self, provider: AgentLoginProvider, **options):
-        return await self._client.mutate(_login_path(provider), {}, method="DELETE", **options)
+    async def update_login(self, provider: AgentLoginProvider, *, auto_sync=None, default_account_id=None, **options):
+        """Update provider-level auto-sync or default account."""
+        body = {}
+        if auto_sync is not None:
+            body["auto_sync"] = bool(auto_sync)
+        if default_account_id is not None:
+            body["default_account_id"] = default_account_id
+        return await self._client.mutate(_login_path(provider), body, method="PATCH", **options)
+
+    async def update_login_account(self, provider: AgentLoginProvider, account_id, *, label=None, is_default=None, **options):
+        """Rename an account or mark it as the default for its provider."""
+        body = {}
+        if label is not None:
+            body["label"] = label
+        if is_default is not None:
+            body["is_default"] = bool(is_default)
+        return await self._client.mutate(_login_account_path(provider, account_id), body, method="PATCH", **options)
+
+    async def deploy_login_account(self, provider: AgentLoginProvider, account_id, *, machine_id=None, machine_ids=None, all_machines=False, assign=None, **options):
+        """Deploy (and optionally bind/replace) a specific account onto private machines."""
+        body = _login_deploy_payload(machine_id=machine_id, machine_ids=machine_ids, all_machines=all_machines, assign=assign)
+        return await self._client.mutate(_login_account_path(provider, account_id, "/sync"), body, **options)
+
+    async def logout(self, provider: AgentLoginProvider, *, account_id=None, **options):
+        target = _login_account_path(provider, account_id) if account_id else _login_path(provider)
+        return await self._client.mutate(target, {}, method="DELETE", **options)
+
+    async def get_machine_auth(self, machine_id):
+        """Get coding agent subscription assignments and sync status for a machine."""
+        return await self._client.get(_machine(machine_id) + "/agent-auth")
+
+    async def assign_machine_auth(self, machine_id, provider: AgentLoginProvider, *, account_id=None, mode=None, sync=True, **options):
+        """Assign, replace, reset to default, or disable a provider's account on a machine."""
+        endpoint = _machine(machine_id) + "/agent-auth/" + quote(_login_provider(provider), safe="")
+        return await self._client.mutate(endpoint, _machine_assign_payload(account_id=account_id, mode=mode, sync=sync), method="PUT", **options)
+
+    async def sync_machine_auth(self, machine_id, *, provider: AgentLoginProvider | None = None, account_id=None, **options):
+        """Sync coding agent credentials to a machine (optionally replacing with account_id)."""
+        body = {}
+        if provider is not None:
+            body["provider"] = _login_provider(provider)
+        if account_id is not None:
+            body["account_id"] = account_id
+        return await self._client.mutate(_machine(machine_id) + "/agent-auth/sync", body, **options)
 
     def list(self, machine_id, *, limit=100):
         return self._client.pages(_machine(machine_id) + "/agents", limit=limit)

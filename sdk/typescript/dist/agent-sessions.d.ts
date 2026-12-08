@@ -141,13 +141,70 @@ export interface AgentLoginFlow {
     expires_in: number;
     interval?: number;
 }
+export interface AgentAccountMachineSync {
+    machine_id: string;
+    machine_name: string;
+    account_id?: string;
+    account_label?: string;
+    account_email?: string;
+    synced: boolean;
+    error?: string;
+}
+export interface AgentAccountOption {
+    account_id: string;
+    label: string;
+    account_email: string;
+    plan_label: string;
+    auth_method: string;
+    is_default: boolean;
+}
+export interface AgentLoginAccount {
+    account_id: string;
+    provider: AgentLoginProvider;
+    label: string;
+    account_email: string;
+    plan_label: string;
+    auth_method: string;
+    is_default: boolean;
+    expires_at?: string | null;
+    updated_at?: string | null;
+    last_synced_at?: string | null;
+    synced_machine_count: number;
+    assigned_machine_ids: string[];
+    synced_machines: AgentAccountMachineSync[];
+    sync_errors: AgentAccountMachineSync[];
+}
 export interface AgentLoginStatus {
     provider: AgentLoginProvider;
     connected: boolean;
+    default_account_id?: string;
+    account_count?: number;
     account_email: string;
+    plan_label?: string;
     auth_method: string;
     auto_sync: boolean;
     supported_methods: string[];
+    accounts?: AgentLoginAccount[];
+}
+export type AgentMachineAssignmentMode = "default" | "account" | "disabled";
+export interface MachineAgentAuthStatus {
+    provider: AgentLoginProvider;
+    account_connected: boolean;
+    account_id?: string;
+    account_label?: string;
+    account_email: string;
+    assignment_mode: AgentMachineAssignmentMode;
+    assigned_account_id?: string;
+    synced: boolean;
+    synced_at?: string | null;
+    last_error: string;
+    target_paths: string[];
+    available_accounts: AgentAccountOption[];
+}
+export interface MachineAgentAuthResponse {
+    machine_id: string;
+    items: MachineAgentAuthStatus[];
+    results?: AgentAccountMachineSync[];
 }
 export type AgentInterrupt = {
     clear_queue?: boolean;
@@ -192,16 +249,71 @@ export declare class AgentSessionsResource {
     constructor(client: Client);
     startLogin(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method"> & {
         method?: AgentLoginMethod;
+        label?: string;
+        accountId?: string;
     }): Promise<AgentLoginFlow>;
+    listLogins(signal?: AbortSignal): Promise<{
+        items: AgentLoginStatus[];
+    }>;
     getLogin(provider: AgentLoginProvider, signal?: AbortSignal): Promise<AgentLoginStatus>;
-    completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
+    completeLogin(provider: AgentLoginProvider, flowId: string, code: string, options?: Omit<WriteOptions, "method"> & {
+        label?: string;
+        accountId?: string;
+        autoSync?: boolean;
+        setDefault?: boolean;
+    }): Promise<AgentLoginStatus>;
+    importLogin(provider: AgentLoginProvider, input: {
+        credentialsJson?: unknown;
+        setupToken?: string;
+        accountEmail?: string;
+        label?: string;
+        accountId?: string;
+        autoSync?: boolean;
+        setDefault?: boolean;
+    }, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
     waitForLogin(provider: "codex", flowId: string, options?: Omit<WriteOptions, "method"> & {
         timeoutMs?: number;
+        label?: string;
+        accountId?: string;
+        autoSync?: boolean;
+        setDefault?: boolean;
     }): Promise<AgentLoginStatus>;
-    logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method">): Promise<{
+    updateLogin(provider: AgentLoginProvider, patch: {
+        autoSync?: boolean;
+        defaultAccountId?: string;
+    }, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
+    updateLoginAccount(provider: AgentLoginProvider, accountId: string, patch: {
+        label?: string;
+        isDefault?: boolean;
+    }, options?: Omit<WriteOptions, "method">): Promise<AgentLoginStatus>;
+    deployLoginAccount(provider: AgentLoginProvider, accountId: string, target?: {
+        machineId?: string;
+        machineIds?: string[];
+        allMachines?: boolean;
+        assign?: boolean;
+    }, options?: Omit<WriteOptions, "method">): Promise<{
         provider: AgentLoginProvider;
-        disconnected: boolean;
+        account_id: string;
+        results: AgentAccountMachineSync[];
     }>;
+    logout(provider: AgentLoginProvider, options?: Omit<WriteOptions, "method"> & {
+        accountId?: string;
+    }): Promise<{
+        provider: AgentLoginProvider;
+        account_id?: string;
+        disconnected: boolean;
+        summary?: AgentLoginStatus;
+    }>;
+    getMachineAuth(machineId: string, signal?: AbortSignal): Promise<MachineAgentAuthResponse>;
+    assignMachineAuth(machineId: string, provider: AgentLoginProvider, assignment: {
+        mode?: AgentMachineAssignmentMode;
+        accountId?: string;
+        sync?: boolean;
+    }, options?: Omit<WriteOptions, "method">): Promise<MachineAgentAuthResponse>;
+    syncMachineAuth(machineId: string, target?: {
+        provider?: AgentLoginProvider;
+        accountId?: string;
+    }, options?: Omit<WriteOptions, "method">): Promise<MachineAgentAuthResponse>;
     list(machineId: string, signal?: AbortSignal): AsyncGenerator<AgentSession, any, any>;
     harnesses(machineId: string, signal?: AbortSignal): Promise<{
         items: HarnessDescriptor[];
