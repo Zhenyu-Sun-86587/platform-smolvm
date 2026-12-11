@@ -25,7 +25,7 @@ const (
 )
 
 func (c *client) brandDirectory() string {
-	if dir := os.Getenv("SANDBOXCTL_BRAND_DIR"); dir != "" {
+	if dir := os.Getenv("POCK_BRAND_DIR"); dir != "" {
 		return dir
 	}
 	dir, err := c.localDirectory()
@@ -64,7 +64,7 @@ func wordmark(directory string, width int) []string {
 }
 
 func reducedMotion(ctx context.Context) bool {
-	switch strings.ToLower(os.Getenv("SANDBOXCTL_REDUCE_MOTION")) {
+	switch strings.ToLower(os.Getenv("POCK_REDUCE_MOTION")) {
 	case "1", "true", "yes":
 		return true
 	}

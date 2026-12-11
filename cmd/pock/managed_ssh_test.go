@@ -25,7 +25,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("SANDBOXCTL_MANAGED_SSH_TEST_PROCESS") == "1" {
+	if os.Getenv("POCK_MANAGED_SSH_TEST_PROCESS") == "1" {
 		main()
 		os.Exit(0)
 	}
@@ -201,7 +201,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	t.Setenv("SANDBOX_TOKEN", "")
 	t.Setenv("SANDBOX_CA_FILE", "")
 	t.Setenv("SANDBOX_PROFILE", "")
-	t.Setenv("SANDBOXCTL_MANAGED_SSH_TEST_PROCESS", "1")
+	t.Setenv("POCK_MANAGED_SSH_TEST_PROCESS", "1")
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestManagedOpenSSHAliasAfterCreate(t *testing.T) {
 	if err := os.WriteFile(sshConfig, []byte("# existing settings\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", profile)
+	t.Setenv("POCK_CONFIG_DIR", profile)
 	host := fixtureSSHSigner(t)
 
 	var created, failList atomic.Bool

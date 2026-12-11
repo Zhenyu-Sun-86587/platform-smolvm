@@ -52,7 +52,7 @@ func runCreateTTY(t *testing.T, args []string, replies []ttyReply) string {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Env = append(os.Environ(), "SANDBOXCTL_MANAGED_SSH_TEST_PROCESS=1")
+	cmd.Env = append(os.Environ(), "POCK_MANAGED_SSH_TEST_PROCESS=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -110,8 +110,8 @@ func TestInteractiveCreateTTY(t *testing.T) {
 		{"json on tty", "new --json", suggestedMachineName(key), "", nil, false, false, false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			config := filepath.Join(t.TempDir(), "sandboxctl")
-			t.Setenv("SANDBOXCTL_CONFIG_DIR", config)
+			config := filepath.Join(t.TempDir(), ".pock")
+			t.Setenv("POCK_CONFIG_DIR", config)
 			color := tc.label == "accept name and decline shell"
 			t.Setenv("NO_COLOR", "1")
 			if color {

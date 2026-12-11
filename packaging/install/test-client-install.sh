@@ -34,7 +34,7 @@ cp "$installer" "$webroot/install-client.sh"
     cd "$root"
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
         -ldflags="-s -w -X sandbox-platform/internal/buildinfo.Version=$tag" \
-        -o "$assets/pock-linux-$arch" ./cmd/sandboxctl
+        -o "$assets/pock-linux-$arch" ./cmd/pock
 )
 
 # Each Darwin executable stands in for client install on Linux. Verify the CLI
@@ -63,7 +63,7 @@ while [ "$#" -gt 0 ]; do
 done
 test "$menu" = "$EXPECT_MENU"
 if [ "$menu" = true ]; then
-    test "$0" = "$app/Contents/Helpers/sandboxctl"
+    test "$0" = "$app/Contents/Helpers/pock"
     test "$(cat "$app/Contents/arch")" = "$EXPECT_ARCH"
     grep -Fxq "clear $app" "$MAC_EVENTS"
     mkdir -p "$HOME/Applications"
@@ -78,7 +78,7 @@ MOCK
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
     archive.writestr("Sandbox Menu.app/Contents/arch", sys.argv[2])
-    archive.write(sys.argv[3], "Sandbox Menu.app/Contents/Helpers/sandboxctl")
+    archive.write(sys.argv[3], "Sandbox Menu.app/Contents/Helpers/pock")
 PY
 done
 (cd "$assets" && for asset in pock-* *.zip; do sha256sum "$asset" > "$asset.sha256"; done)
@@ -133,7 +133,7 @@ cat > "$shim/ditto" <<'MOCK'
 set -eu
 test "$1 $2" = '-x -k'
 python3 -m zipfile -e "$3" "$4"
-chmod 755 "$4/Sandbox Menu.app/Contents/Helpers/sandboxctl"
+chmod 755 "$4/Sandbox Menu.app/Contents/Helpers/pock"
 MOCK
 cat > "$shim/codesign" <<'MOCK'
 #!/bin/sh
@@ -160,7 +160,7 @@ mkdir "$work/http-bin"
 ln -s "$shim/curl" "$work/http-bin/curl"
 config="$test_home/config"
 real_curl=$(command -v curl)
-common=(env HOME="$test_home" SHELL=/bin/bash SANDBOXCTL_CONFIG_DIR="$config"
+common=(env HOME="$test_home" SHELL=/bin/bash POCK_CONFIG_DIR="$config"
         DEEPFORK_REPO="$repo" DEEPFORK_RELEASE_TAG=latest HTTP_BASE="$base" REAL_CURL="$real_curl")
 linux=("${common[@]}" PATH="$work/http-bin:$PATH")
 verify_shell() {
@@ -186,7 +186,7 @@ grep -Fq 'pock pair <pair-code>' "$work/result"
 grep -Fq 'pock login https://your-host:8443' "$work/result"
 grep -Fq "HEAD /$repo/releases/latest" "$work/http.log"
 grep -Fq "GET /$repo/releases/download/$tag/pock-linux-$arch.sha256" "$work/http.log"
-grep -Fq "$tag" "$config/skills/sandboxctl/SKILL.md"
+grep -Fq "$tag" "$config/skills/pock/SKILL.md"
 verify_shell "$bin"
 
 # Reinstall from local files with a custom directory. Preserve the shell setup.
@@ -195,7 +195,7 @@ custom="$test_home/bin with space"
 "${linux[@]}" OFFLINE=1 python3 - "$installer" "$assets" "$custom" <<'PY'
 import errno, fcntl, os, pty, struct, subprocess, sys, termios
 installer, assets, destination = sys.argv[1:]
-env = dict(os.environ, TERM="xterm", SANDBOXCTL_REDUCE_MOTION="0")
+env = dict(os.environ, TERM="xterm", POCK_REDUCE_MOTION="0")
 env.pop("NO_COLOR", None)
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -218,13 +218,13 @@ for phase in ("Downloading pock CLI", "Verifying pock CLI", "Installing Pocket")
     assert b"\r\x1b[2K" + phase.encode() in output, output
 PY
 test "$("$custom/pock" --version)" = "pock version $tag"
-test "$(grep -Fc '# sandboxctl client integration' "$test_home/.bashrc")" = 1
+test "$(grep -Fc '# pock client integration' "$test_home/.bashrc")" = 1
 verify_shell "$custom/pock"
 
 # The installed CLI should update the registered path, not create another copy
 # or reset the selected components. Use a real client stamped with an older tag.
 CGO_ENABLED=0 go build -trimpath -ldflags='-X sandbox-platform/internal/buildinfo.Version=v-client-old' \
-    -o "$work/old-pock" "$root/cmd/sandboxctl"
+    -o "$work/old-pock" "$root/cmd/pock"
 "${linux[@]}" "$custom/pock" client update --binary "$work/old-pock" > /dev/null
 cp "$config/client-install.json" "$work/prior-choices"
 "${linux[@]}" "$custom/pock" update > "$work/updated"
@@ -270,7 +270,7 @@ for pair in 'arm64 arm64' 'x86_64 amd64'; do
     grep -Fxq "Installed Pocket Menu in $mac_home/Applications" "$work/result"
     test "$(cat "$app/Contents/arch")" = "$cpu"
     test -x "$mac_home/.local/bin/pock"
-    cmp "$app/Contents/Helpers/sandboxctl" "$mac_home/.local/bin/pock"
+    cmp "$app/Contents/Helpers/pock" "$mac_home/.local/bin/pock"
     # The checksum names another asset with a valid digest. Reject before invoking the CLI.
     cp "$assets/pock-darwin-$cpu.sha256" "$assets/Pocket-Menu-macos-$cpu.zip.sha256"
     reject "${mac[@]}" EXPECT_MENU=true OFFLINE=1 sh -s -- --local-dir "$assets" --bin-dir "$work/rejected"

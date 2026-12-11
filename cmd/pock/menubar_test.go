@@ -14,8 +14,8 @@ import (
 func TestMenuBarLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", filepath.Join(dir, "profile dir"))
-	t.Setenv("SANDBOXCTL_BRAND_DIR", filepath.Join(dir, "brand dir"))
+	t.Setenv("POCK_CONFIG_DIR", filepath.Join(dir, "profile dir"))
+	t.Setenv("POCK_BRAND_DIR", filepath.Join(dir, "brand dir"))
 	t.Setenv("SANDBOX_PROFILE", "work")
 	app := filepath.Join(dir, "Applications", "Sandbox Menu.app")
 	if err := os.MkdirAll(app, 0700); err != nil {
@@ -33,8 +33,8 @@ test ! -f "$HOME/fail-quit"
 rm "$HOME/running"`,
 		"open": `test "$1" = -b && test "$2" = org.smolvm.sandbox-menu
 test "$3" = --args && test "$4" = --profile && test "$5" = work
-test "$6" = --config-dir && test "$7" = "$SANDBOXCTL_CONFIG_DIR"
-test "$8" = --brand-dir && test "$9" = "$SANDBOXCTL_BRAND_DIR"
+test "$6" = --config-dir && test "$7" = "$POCK_CONFIG_DIR"
+test "$8" = --brand-dir && test "$9" = "$POCK_BRAND_DIR"
 touch "$HOME/running"`,
 	}
 	for name, script := range scripts {

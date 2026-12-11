@@ -385,7 +385,7 @@ func TestM02ClientUpdatePreservesOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(home, ".local", "bin", "pock")
-	skill := filepath.Join(c.configDir, "skills", "sandboxctl", "SKILL.md")
+	skill := filepath.Join(c.configDir, "skills", "pock", "SKILL.md")
 	args := []string{"client", "install", "--binary", source, "--path", "--completions", "--skills"}
 	if _, _, err := m02Command(t, c, args...); err != nil {
 		t.Fatal(err)
@@ -408,7 +408,7 @@ func TestM02ClientUpdatePreservesOptions(t *testing.T) {
 	if raw, err := os.ReadFile(skill); err != nil || !bytes.Contains(raw, []byte("pock machines updated")) {
 		t.Fatalf("missing current skill: %s, %v", raw, err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(home, ".bashrc")); err != nil || bytes.Count(raw, []byte("# sandboxctl client integration")) != 1 {
+	if raw, err := os.ReadFile(filepath.Join(home, ".bashrc")); err != nil || bytes.Count(raw, []byte("# pock client integration")) != 1 {
 		t.Fatalf("rc integration was duplicated: %s, %v", raw, err)
 	}
 }

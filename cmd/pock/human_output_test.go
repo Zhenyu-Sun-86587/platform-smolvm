@@ -26,7 +26,7 @@ func checkDisplay(t *testing.T, got, want string) {
 const humanMachine = `{"machine_id":"m_box","name":"box","power_state":"running","resources":{"cpu_count":1,"memory_mib":512},"memory_fork_profile":"kernel_cow_anon_v1","root_disk_bytes":10737418240,"template_id":"tpl","binding":{"runtime_instance_id":"deep"},"readiness_revision":9007199254740993,"desktop_url":"https://console.example.test/#/desktop/m_box"}`
 
 func TestInventoryOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const empty = `{"items":[],"extra":42}`
 	const machines = `{"items":[` + humanMachine + `,{"machine_id":"m_two","name":"other","power_state":"stopped","memory_fork_profile":"native","resources":{"cpu_count":4,"memory_mib":8192}},{"machine_id":"m_old"}],"next_cursor":"next"}`
 	const snapshots = `{"items":[{"snapshot_id":"snap_a","label":"old","snapshot_version":{"name":"save"},"source_machine_id":"m_box","state":"ready","created_at":"2026-12-02T10:11:12Z"},{"snapshot_id":"snap_b","label":"legacy"}],"extra":42}`
@@ -71,7 +71,7 @@ func TestInventoryOutput(t *testing.T) {
 
 func TestProfileOutput(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", dir)
+	t.Setenv("POCK_CONFIG_DIR", dir)
 	dir = filepath.Join(dir, "profiles", "test")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func receiptHandler(t *testing.T, target, receipt string, wait bool) http.Handle
 }
 
 func TestMachineMutationOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const created = `{"control_epoch":"epoch","operation_id":"op_test","state":"succeeded","machine_id":"m_new","effect":"applied","revision":9007199254740993}`
 	const forked = `{"operation_id":"op_test","state":"succeeded","kind":"independent_fork","machine_id":"m_box","result":{"machine_id":"m_box","child_machine_id":"m_child","selected_memory_fork_backend":"kernel_cow"},"effect":"applied"}`
 	const batch = `{"operation_id":"op_test","state":"succeeded","children":[{"ordinal":1,"machine_id":"m_b"},{"ordinal":0,"machine_id":"m_a"}],"result":{"selected_memory_fork_backend":"native"}}`
@@ -156,7 +156,7 @@ func TestMachineMutationOutput(t *testing.T) {
 }
 
 func TestPowerOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const applied = `{"operation_id":"op_1f58a8ca5db789c0156c119db7274617","state":"succeeded","effect":"applied","extra":42}`
 	for action, want := range map[string]string{
 		"start": "Started box", "stop": "Stopped box", "machine wake": "Woke box",
@@ -210,7 +210,7 @@ func TestPendingAndUnsuccessfulMachineOperations(t *testing.T) {
 }
 
 func TestOperationHistoryOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const id = "op_1f58a8ca5db789c0156c119db7274617"
 	const receipt = `{"operation_id":"` + id + `","state":"succeeded","kind":"delete","machine_id":"m_box","machine_name":"brisk-brook","effect":"applied","updated_at":"2026-12-04T10:11:12Z","revision":9007199254740993}`
 	const legacyReceipt = `{"operation_id":"op_legacy","state":"succeeded","kind":"delete","machine_id":"m_old","effect":"applied"}`
@@ -252,7 +252,7 @@ func TestOperationHistoryOutput(t *testing.T) {
 }
 
 func TestOperationErrorOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const id = "op_1f58a8ca5db789c0156c119db7274617"
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
@@ -270,7 +270,7 @@ func TestOperationErrorOutput(t *testing.T) {
 }
 
 func TestOperationPlacementOutput(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	const id = "op_1f58a8ca5db789c0156c119db7274617"
 	const reply = `{"operation_id":"` + id + `","worker_id":"worker-west","resources":{"storage_bytes":9007199254740993}}`
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +291,7 @@ func TestOperationPlacementOutput(t *testing.T) {
 }
 
 func TestCreateAndConnect(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	for _, args := range [][]string{
 		{"new", "box", "-c", "--template", "tpl", "--boot-mode", "oci"},
 		{"create", "box", "--connect", "--from-snapshot", "snap_base"},

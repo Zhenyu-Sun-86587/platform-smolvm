@@ -106,6 +106,24 @@ Use `agents` or `agent` for managed Agent Sessions. `agents watch SESSION [--aft
 
 For a self-hosted Worker, run `packaging/install/selfhost/doctor.sh --json` to inspect host prerequisites and the eligible automatic Fork backend. Preview the optional kernel installation or rollback with `packaging/install/selfhost/kernel-cow-wizard.sh --dry-run` or `--rollback --dry-run`.
 
+## Incremental Workspace Handoff & Handback
+
+`pock handoff` and `pock handback` incrementally synchronize a local directory with a machine workspace (defaulting to `~/workspace/<directory-name>`, non-flat, leaving no archive files behind) using Stat-Cache scanning, Mutagen-style three-way reconciliation, zero-byte local copies for renames, and FastCDC content-defined chunking for large files.
+
+```bash
+# Hand off current directory to ~/workspace/<dir-name>
+pock handoff my-machine
+
+# Subsequent runs in the same directory remember the machine and remote path (~/.pock/handoff/)
+pock handoff
+pock handback --diff
+pock handback
+
+# Options: --dest, --src, --from, --exclude, --all, --no-git, --clean, --force, --dry-run, --env, --connect
+pock handoff status
+pock handoff list my-machine
+```
+
 ## Managed OpenSSH
 
 `pock login --url https://PLATFORM --browser` authorizes this device,
@@ -232,5 +250,5 @@ under `~/.local/bin` by default. PATH integration, completions, the per-user dae
 local sharing, the current CLI Skill and the macOS app have separate install
 options. Use `pock client install --help` for the options. The daemon's
 login startup uses the macOS user LaunchAgent or Linux user systemd service.
-`pock client update --binary ./sandboxctl` keeps prior installation selections.
+`pock client update --binary ./pock` keeps prior installation selections.
 `--sha256` verifies the CLI against a separately supplied release digest.

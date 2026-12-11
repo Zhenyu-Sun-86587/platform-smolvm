@@ -33,7 +33,7 @@ func ensureManagedSSHIdentity(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	block, err := ssh.MarshalPrivateKey(private, "sandboxctl-managed")
+	block, err := ssh.MarshalPrivateKey(private, "pock-managed")
 	if err != nil {
 		return "", err
 	}

@@ -88,7 +88,7 @@ show_brand() {
             return
         fi
         if [ "${1:-0}" -gt 7 ] && [ "${2:-0}" -ge 37 ]; then
-            case ${SANDBOXCTL_REDUCE_MOTION:-} in
+            case ${POCK_REDUCE_MOTION:-} in
                 1|true|yes) ;;
                 *)
                     for visible in 1 2 3 4; do
@@ -197,7 +197,7 @@ main() {
         ditto -x -k "$stage/$archive" "$stage/menu"
         app="$stage/menu/Sandbox Menu.app"
         [ -d "$app" ] || fail "$archive is missing Sandbox Menu.app"
-        source_binary="$app/Contents/Helpers/sandboxctl"
+        source_binary="$app/Contents/Helpers/pock"
         [ -x "$source_binary" ] || fail "$archive is missing the pock CLI"
         codesign --verify --deep --strict "$app"
         if command -v xattr >/dev/null && ! xattr -dr com.apple.quarantine "$app" 2>/dev/null; then

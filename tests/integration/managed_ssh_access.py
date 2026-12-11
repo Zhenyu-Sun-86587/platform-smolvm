@@ -60,7 +60,7 @@ def check(platform, args, keys):
         saved = profile / "profile.json"
         saved.touch(mode=0o600)
         saved.write_text(json.dumps(dict(origin=platform.origin, token=credential, device_id=device, ca_file=str(keys / "ca.pem"))))
-        env["SANDBOXCTL_CONFIG_DIR"] = str(config_dir)
+        env["POCK_CONFIG_DIR"] = str(config_dir)
         run(args.sandboxctl, "ssh-config", "sync", "--install")
 
         def has_alias():

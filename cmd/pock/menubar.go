@@ -100,7 +100,7 @@ func (m menuBarTools) start(ctx context.Context, c *client) error {
 		return err
 	}
 	args := []string{"--args", "--profile", c.profileName, "--config-dir", dir}
-	if brand := os.Getenv("SANDBOXCTL_BRAND_DIR"); brand != "" {
+	if brand := os.Getenv("POCK_BRAND_DIR"); brand != "" {
 		path, err := filepath.Abs(brand)
 		if err != nil {
 			return err

@@ -39,7 +39,7 @@ struct CLI: Sendable {
     let options: [String]
 
     private static let profileEnvironment = [
-        "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_ORGANIZATION", "SANDBOX_CA_FILE", "SANDBOX_PROFILE", "SANDBOXCTL_CONFIG_DIR"
+        "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_ORGANIZATION", "SANDBOX_CA_FILE", "SANDBOX_PROFILE", "POCK_CONFIG_DIR"
     ]
 
     func arguments(_ command: [String], at origin: URL?) -> [String] {
@@ -215,7 +215,7 @@ enum ConnectionInput {
 
     init(_ input: String) throws {
         var words = input.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.starts(with: ["pock", "pair"]) || words.starts(with: ["sandboxctl", "pair"]) {
+        if words.starts(with: ["pock", "pair"]) {
             words.removeFirst(2)
             if words.last == "--no-open" { words.removeLast() }
         }

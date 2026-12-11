@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/handoff"
 	"sandbox-platform/internal/lifecycle"
 	rt "sandbox-platform/internal/runtime"
 )
@@ -61,10 +62,12 @@ type V2Capabilities struct {
 	Operations        []string `json:"operations"`
 	Home              string   `json:"home,omitempty"`
 	HomeBytes         []byte   `json:"home_bytes,omitempty"`
+	WorkspaceHome     string   `json:"workspace_home,omitempty"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	MaxDownloadBytes  int64    `json:"max_download_bytes"`
 	MaxArchiveEntries int      `json:"max_archive_entries"`
 	DesktopOwner      bool     `json:"desktop_owner,omitempty"`
+	HandoffSync       bool     `json:"handoff_sync,omitempty"`
 }
 
 type V2Receipt struct {
@@ -105,9 +108,14 @@ type v2Request struct {
 	Limit       int    `json:"limit,omitempty"`
 	Offset      int64  `json:"offset"`
 	Length      *int64 `json:"length,omitempty"`
-	Follow      bool   `json:"follow"`
-	Archive     bool   `json:"archive"`
-	Recursive   bool   `json:"recursive"`
+	Follow      bool                `json:"follow"`
+	Archive     bool                `json:"archive"`
+	Recursive   bool                `json:"recursive"`
+	IncludeGit  *bool               `json:"include_git,omitempty"`
+	All         *bool               `json:"all,omitempty"`
+	Excludes    []string            `json:"excludes,omitempty"`
+	Owner       string              `json:"owner,omitempty"`
+	Blobs       []handoff.FetchBlob `json:"blobs,omitempty"`
 }
 
 func ValidateV2Path(raw []byte, root bool) error {
@@ -139,6 +147,7 @@ func (s *Session) CapabilitiesV2() (V2Capabilities, error) {
 	out.Version = 2
 	out.Operations = []string{"list", "stat", "exists", "realpath", "read", "write", "archive", "mkdir", "remove", "copy", "rename", "cancel"}
 	out.DesktopOwner = out.DesktopOwner && s.desktopDrop
+	out.HandoffSync = out.HandoffSync && s.handoffSync
 	return out, nil
 }
 
@@ -426,7 +435,7 @@ func v2Overwrite(policy string) bool {
 	return policy == "reject" || policy == "replace"
 }
 
-func (s *Session) v2Commit(req v2Request, into *V2Receipt) error {
+func (s *Session) v2Commit(req v2Request, into any) error {
 	if err := s.authorize(); err != nil {
 		return err
 	}

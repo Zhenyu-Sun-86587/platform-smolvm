@@ -11,9 +11,14 @@ import (
 )
 
 func TestPlanCLIConfigSettingsAndProfileBinding(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, key := range []string{"XDG_CONFIG_HOME", "SANDBOXCTL_CONFIG_DIR", "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_PROFILE", "SANDBOX_CA_FILE"} {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"XDG_CONFIG_HOME", "POCK_CONFIG_DIR", "SANDBOX_URL", "SANDBOX_TOKEN", "SANDBOX_PROFILE", "SANDBOX_CA_FILE"} {
 		t.Setenv(key, "")
+	}
+	_, defaultCLI := rootCommand()
+	if gotDir, err := defaultCLI.localDirectory(); err != nil || gotDir != home+"/.pock" {
+		t.Fatalf("default localDirectory() = %q, %v; want %q", gotDir, err, home+"/.pock")
 	}
 	const token = "profile-fixture-token"
 	var seen atomic.Int32

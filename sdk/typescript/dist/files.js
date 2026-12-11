@@ -98,6 +98,25 @@ export class FileSystemResource {
         });
         return response.json();
     }
+    listHandoffs(id, options = {}) {
+        const limit = options.limit ?? 20;
+        return this.client.get("machines/" + encodeURIComponent(id) + "/handoffs?limit=" + encodeURIComponent(String(limit)), options.signal);
+    }
+    async planHandoff(id, options = {}) {
+        const response = await this.client.response("machines/" + encodeURIComponent(id) + "/handoff/plan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                remote_path: options.remotePath ?? "",
+                local_name: options.localName ?? "",
+                include_git: options.includeGit ?? true,
+                all: options.all ?? false,
+                excludes: options.excludes ?? [],
+            }),
+            signal: options.signal,
+        });
+        return response.json();
+    }
     transferPath(id, transferId) {
         return base(id) + "/transfers/" + encodeURIComponent(transferId);
     }

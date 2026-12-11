@@ -126,7 +126,7 @@ func (c *client) daemonSocket(create bool) (string, error) {
 	// Darwin has a 104-byte sockaddr_un path. Keep long config paths usable in
 	// a private, owner-only directory with a socket name tied to the profile.
 	dirID := sha256.Sum256([]byte(dir))
-	socketDir := fmt.Sprintf("/tmp/sandboxctl-%d", os.Geteuid())
+	socketDir := fmt.Sprintf("/tmp/pock-%d", os.Geteuid())
 	if create {
 		if err := ensurePrivateDirectory(socketDir); err != nil {
 			return "", err

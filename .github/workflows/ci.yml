@@ -48,7 +48,7 @@ jobs:
             echo "web=$(match '^(\.github/workflows/ci\.yml|web/|api/|cmd/|internal/|migrations/|guest/|packaging/|sdk/typescript/src/|client_installer\.go$|install-client\.sh$|go\.(mod|sum)$|LICENSE$)')"
             echo "sdk_ts=$(match '^(\.github/workflows/ci\.yml|sdk/typescript/)')"
             echo "sdk_py=$(match '^(\.github/workflows/ci\.yml|sdk/python/)')"
-            echo "macos=$(match '^(\.github/workflows/ci\.yml|packaging/macos/|cmd/sandboxctl/|internal/|go\.(mod|sum)$|web/public/)')"
+            echo "macos=$(match '^(\.github/workflows/ci\.yml|packaging/macos/|cmd/pock/|internal/|go\.(mod|sum)$|web/public/)')"
           } >> "$GITHUB_OUTPUT"
 
   go-race:

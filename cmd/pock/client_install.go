@@ -214,7 +214,7 @@ func installClientBinary(source, destination, checksum string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	out, err := os.CreateTemp(filepath.Dir(destination), ".sandboxctl-install-")
+	out, err := os.CreateTemp(filepath.Dir(destination), ".pock-install-")
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func installClientShell(ctx context.Context, home, config string, options client
 		}
 	case "fish":
 		dirWord := "'" + strings.NewReplacer("\\", "\\\\", "'", "\\'").Replace(dir) + "'"
-		startup = filepath.Join(home, ".config", "fish", "conf.d", "sandboxctl.fish")
+		startup = filepath.Join(home, ".config", "fish", "conf.d", "pock.fish")
 		if options.Path {
 			shellScript = "fish_add_path -- " + dirWord + "\n"
 		}
@@ -303,7 +303,7 @@ func installClientShell(ctx context.Context, home, config string, options client
 	if err := os.MkdirAll(filepath.Dir(startup), 0o700); err != nil {
 		return err
 	}
-	line := "# sandboxctl client integration\n" + statement + "\n"
+	line := "# pock client integration\n" + statement + "\n"
 	if err := installConfigLines(startup, line, false); err != nil {
 		return err
 	}
@@ -321,13 +321,13 @@ func installClientShell(ctx context.Context, home, config string, options client
 			}
 		}
 		// A shared .profile may also be read by sh.
-		return installConfigLines(login, "# sandboxctl client integration\nif [ -n \"${BASH_VERSION:-}\" ]; then "+statement+"; fi\n", false)
+		return installConfigLines(login, "# pock client integration\nif [ -n \"${BASH_VERSION:-}\" ]; then "+statement+"; fi\n", false)
 	}
 	return nil
 }
 
 func installClientSkill(ctx context.Context, config string, options clientInstallChoices) error {
-	skill := filepath.Join(config, "skills", "sandboxctl", "SKILL.md")
+	skill := filepath.Join(config, "skills", "pock", "SKILL.md")
 	if !options.Skills {
 		if err := os.Remove(skill); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -446,7 +446,7 @@ func (c *client) applyClientDaemon(ctx context.Context, home, config string, opt
 		}
 	}
 	digest := sha256.Sum256([]byte(config + "\x00" + c.profileName))
-	label := fmt.Sprintf("org.smolvm.sandboxctl.%x", digest[:8])
+	label := fmt.Sprintf("org.smolvm.pock.%x", digest[:8])
 	manager, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	switch runtime.GOOS {

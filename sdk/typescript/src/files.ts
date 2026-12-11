@@ -205,6 +205,37 @@ export class FileSystemResource {
     return response.json()
   }
 
+  listHandoffs(id: string, options: { limit?: number; signal?: AbortSignal } = {}) {
+    const limit = options.limit ?? 20
+    return this.client.get<{ machine_id: string; items: Record<string, unknown>[] }>(
+      "machines/" + encodeURIComponent(id) + "/handoffs?limit=" + encodeURIComponent(String(limit)),
+      options.signal,
+    )
+  }
+
+  async planHandoff(id: string, options: {
+    remotePath?: string
+    localName?: string
+    includeGit?: boolean
+    all?: boolean
+    excludes?: string[]
+    signal?: AbortSignal
+  } = {}): Promise<Record<string, unknown>> {
+    const response = await this.client.response("machines/" + encodeURIComponent(id) + "/handoff/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        remote_path: options.remotePath ?? "",
+        local_name: options.localName ?? "",
+        include_git: options.includeGit ?? true,
+        all: options.all ?? false,
+        excludes: options.excludes ?? [],
+      }),
+      signal: options.signal,
+    })
+    return response.json()
+  }
+
   private transferPath(id: string, transferId: string) {
     return base(id) + "/transfers/" + encodeURIComponent(transferId)
   }

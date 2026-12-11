@@ -63,3 +63,27 @@ class FilesystemErrors(unittest.IsolatedAsyncioTestCase):
             await client._http.aclose()
             client._http = httpx.AsyncClient(base_url="https://platform.invalid/v1/", transport=httpx.MockTransport(reply))
             await self.exercise(client)
+
+    async def test_handoff_list_and_plan(self):
+        def handle(request):
+            if request.method == "GET" and request.url.path == "/v1/machines/m_box/handoffs":
+                return httpx.Response(200, json={"machine_id": "m_box", "items": [{"handoff_id": "hoff_1"}]})
+            if request.method == "POST" and request.url.path == "/v1/machines/m_box/handoff/plan":
+                return httpx.Response(200, json={"machine_id": "m_box", "remote_path": "/home/pock/workspace/app"})
+            raise AssertionError(f"Unexpected {request.method} {request.url}")
+
+        for client_type in (Client, AsyncClient):
+            client = client_type("https://platform.invalid")
+            options = {"base_url": "https://platform.invalid/v1/", "transport": httpx.MockTransport(handle)}
+            if client_type is Client:
+                client._http.close()
+                client._http = httpx.Client(**options)
+                with client:
+                    self.assertEqual(client.fs.list_handoffs("m_box")["items"][0]["handoff_id"], "hoff_1")
+                    self.assertEqual(client.fs.plan_handoff("m_box", local_name="app")["remote_path"], "/home/pock/workspace/app")
+            else:
+                await client._http.aclose()
+                client._http = httpx.AsyncClient(**options)
+                async with client:
+                    self.assertEqual((await client.fs.list_handoffs("m_box"))["items"][0]["handoff_id"], "hoff_1")
+                    self.assertEqual((await client.fs.plan_handoff("m_box", local_name="app"))["remote_path"], "/home/pock/workspace/app")

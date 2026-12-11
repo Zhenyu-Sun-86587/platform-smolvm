@@ -15,7 +15,7 @@ import (
 )
 
 func TestPlanCLIDesktopScreenshotInputReleaseAndDenied(t *testing.T) {
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", t.TempDir())
+	t.Setenv("POCK_CONFIG_DIR", t.TempDir())
 	var pngFile bytes.Buffer
 	if err := png.Encode(&pngFile, image.NewRGBA(image.Rect(0, 0, 8, 4))); err != nil {
 		t.Fatal(err)

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"sandbox-platform/internal/auth"
+	"sandbox-platform/internal/handoff"
 	"sandbox-platform/internal/lifecycle"
 	"sandbox-platform/internal/registry"
 	rt "sandbox-platform/internal/runtime"
@@ -51,6 +52,7 @@ type Session struct {
 	authorizedAt time.Time
 	version      int
 	desktopDrop  bool
+	handoffSync  bool
 	v2Watch      sync.Once
 	cancelCause  context.CancelCauseFunc
 }
@@ -119,6 +121,7 @@ func open(ctx context.Context, conn net.Conn, reauthorize func(context.Context) 
 		s.version = 2
 	}
 	s.desktopDrop = slices.Contains(pong.Capabilities, CapabilityDesktopDrop)
+	s.handoffSync = slices.Contains(pong.Capabilities, handoff.Capability)
 	return s, nil
 }
 

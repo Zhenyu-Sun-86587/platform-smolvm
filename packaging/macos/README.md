@@ -4,15 +4,15 @@
 
 Run `pock` in an interactive terminal, or explicitly run `pock shell`. The shell shows a short welcome and current workspaces and snapshots. Type the same commands as in the one-shot CLI, omitting `pock`. Tab completes an unambiguous command or option. Up and Down recall commands for the current session. Type `exit` or press Ctrl+D to leave.
 
-On first launch, choose whether to sign in. The interactive `pock login` opens browser device approval and saves it to the selected profile. A named profile can be selected with `--profile NAME`. The first-run prompt saves the profile without adding OpenSSH aliases. Run `pock login` directly to install the aliases described in the [CLI workflows](../../cmd/sandboxctl/USAGE.md).
+On first launch, choose whether to sign in. The interactive `pock login` opens browser device approval and saves it to the selected profile. A named profile can be selected with `--profile NAME`. The first-run prompt saves the profile without adding OpenSSH aliases. Run `pock login` directly to install the aliases described in the [CLI workflows](../../cmd/pock/USAGE.md).
 
 Type `machines create` or `machine new` in the shell to choose a registered template and name. An explicit `machines create NAME --template TEMPLATE` runs through the same command tree. Commands such as `ssh` and `exec --tty` receive the terminal directly once launched. Bare non-interactive and `--json` invocations display help. Existing pipeline login with `login --token-stdin` and one-shot JSON commands still use their existing contract.
 
-Press any key during the welcome to skip it. For a static welcome use `--no-animation` or `SANDBOXCTL_REDUCE_MOTION=1`. The CLI also checks the macOS Reduce Motion preference if it is available. Narrow and dumb terminals get a static welcome.
+Press any key during the welcome to skip it. For a static welcome use `--no-animation` or `POCK_REDUCE_MOTION=1`. The CLI also checks the macOS Reduce Motion preference if it is available. Narrow and dumb terminals get a static welcome.
 
 ## Menu bar
 
-Pocket Menu requires **macOS 26.0 or later** on Apple Silicon or Intel. The client installer installs the app alongside the CLI. To build it, use a Mac running macOS 26 or later, Go, and Xcode 26 or Command Line Tools with the macOS 26 SDK. Run the following from the repository root. [Client installation](../../cmd/sandboxctl/USAGE.md#client-installation)
+Pocket Menu requires **macOS 26.0 or later** on Apple Silicon or Intel. The client installer installs the app alongside the CLI. To build it, use a Mac running macOS 26 or later, Go, and Xcode 26 or Command Line Tools with the macOS 26 SDK. Run the following from the repository root. [Client installation](../../cmd/pock/USAGE.md#client-installation)
 
 ```sh
 packaging/macos/build.sh
@@ -47,7 +47,7 @@ device. Turn off **Share Dedicated Chrome** to close its access.
 | `SandboxMenuApp.swift` | The application delegate owns the variable-length AppKit status item, transient popover, titled Settings window and refresh timer. The popover sizes to its SwiftUI content. The application retains the delegate throughout the run loop. |
 | `MenuStore.swift`, `MenuModels.swift` | A main-actor `@Observable` store holds the selected profile, inventory, commands, navigation, feedback and preferences. Refreshes carry a generation so a late result cannot replace a newer profile or command. |
 | `MenuPanelView.swift`, `MachineRowView.swift`, `MenuForms.swift`, `InlineFeedback.swift`, `SettingsView.swift` | SwiftUI renders the popover in the system appearance, shares forms and inline messages between surfaces, and binds Settings controls to the store in a grouped form. |
-| `CLI.swift`, `CLIModels.swift` | The process adapter invokes `Contents/Helpers/sandboxctl` and decodes its JSON. Profile reads, paginated lists and machine mutations run off the main actor. |
+| `CLI.swift`, `CLIModels.swift` | The process adapter invokes `Contents/Helpers/pock` and decodes its JSON. Profile reads, paginated lists and machine mutations run off the main actor. |
 | `Terminal.swift`, `LoginItem.swift` | Terminal launchers and macOS login item registration. |
 
 The status button displays a template image independently of popover presentation. `withObservationTracking` observes its visibility and running count. Reopening the app or posting `org.smolvm.sandbox-menu.show` restores a hidden icon. The corresponding `org.smolvm.sandbox-menu.hide` notification hides it.
@@ -62,7 +62,7 @@ The portable macOS and Linux clients contain the remote management commands. The
 
 ## Prototype branding and reference sources
 
-The terminal welcome and menu icon both support an optional brand directory. Set `SANDBOXCTL_BRAND_DIR`, or use the `brand` subdirectory of the CLI config directory. The default macOS location is `~/Library/Application Support/sandboxctl/brand`. Put the following authorized resources there.
+The terminal welcome and menu icon both support an optional brand directory. Set `POCK_BRAND_DIR`, or use the `brand` subdirectory of the CLI config directory. The default location is `~/.pock/brand`. Put the following authorized resources there.
 
 | File | Accepted content |
 | --- | --- |

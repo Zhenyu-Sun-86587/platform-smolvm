@@ -49,22 +49,22 @@ menu_binaries=()
 for arch in "${architectures[@]}"; do
     go_arch=$arch
     if [[ $arch == x86_64 ]]; then go_arch=amd64; fi
-    cli_binaries+=("$build_dir/sandboxctl-$arch")
+    cli_binaries+=("$build_dir/pock-$arch")
     menu_binaries+=("$build_dir/SandboxMenu-$arch")
     (
         cd "$repository"
         CGO_ENABLED=0 GOOS=darwin GOARCH="$go_arch" go build -mod=readonly -buildvcs=false -trimpath \
-            -ldflags="$ldflags" -o "$build_dir/sandboxctl-$arch" ./cmd/sandboxctl
+            -ldflags="$ldflags" -o "$build_dir/pock-$arch" ./cmd/pock
     )
     xcrun swiftc -swift-version 5 -strict-concurrency=complete -warnings-as-errors -O -target "$arch-apple-macosx26.0" \
         "$source_dir"/*.swift -framework SwiftUI -framework AppKit -framework ServiceManagement \
         -o "$build_dir/SandboxMenu-$arch"
 done
 if [[ ${#architectures[@]} -eq 1 ]]; then
-    mv "${cli_binaries[0]}" "$contents/Helpers/sandboxctl"
+    mv "${cli_binaries[0]}" "$contents/Helpers/pock"
     mv "${menu_binaries[0]}" "$contents/MacOS/SandboxMenu"
 else
-    xcrun lipo -create "${cli_binaries[@]}" -output "$contents/Helpers/sandboxctl"
+    xcrun lipo -create "${cli_binaries[@]}" -output "$contents/Helpers/pock"
     xcrun lipo -create "${menu_binaries[@]}" -output "$contents/MacOS/SandboxMenu"
 fi
 /usr/bin/plutil -lint "$contents/Info.plist" "$source_dir/SandboxMenu.entitlements"
@@ -76,7 +76,7 @@ if [[ "$identity" != - ]]; then
 else
     sign_options=(--timestamp=none)
 fi
-/usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" "$contents/Helpers/sandboxctl"
+/usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" "$contents/Helpers/pock"
 /usr/bin/codesign --force --sign "$identity" "${sign_options[@]}" \
     --entitlements "$source_dir/SandboxMenu.entitlements" "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"

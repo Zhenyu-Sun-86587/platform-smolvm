@@ -13,12 +13,12 @@ struct MenuSettings: Sendable {
         while let key = args.next() {
             if ["--profile", "--config-dir", "--brand-dir"].contains(key) { options[key] = args.next() }
         }
-        executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/sandboxctl")
-        config = (options["--config-dir"] ?? environment["SANDBOXCTL_CONFIG_DIR"]).map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("sandboxctl")
+        executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/pock")
+        config = (options["--config-dir"] ?? environment["POCK_CONFIG_DIR"]).map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".pock")
         initialProfile = options["--profile"] ?? environment["SANDBOX_PROFILE"] ?? "default"
-        let brand = (options["--brand-dir"] ?? environment["SANDBOXCTL_BRAND_DIR"]).map { URL(fileURLWithPath: $0) }
+        let brand = (options["--brand-dir"] ?? environment["POCK_BRAND_DIR"]).map { URL(fileURLWithPath: $0) }
             ?? config.appendingPathComponent("brand")
         menuIcon = brand.appendingPathComponent("menu-icon.png")
     }
@@ -28,7 +28,7 @@ struct MenuSettings: Sendable {
         return CLI(executable: executable, options: ["--profile", profile, "--config-dir", config.path] + scope)
     }
 
-    // Match sandboxctl's profile completion. Only sandboxctl reads the credentials.
+    // Match pock's profile completion. Only pock reads the credentials.
     func profileNames(including current: String) -> [String] {
         let directory = config.appendingPathComponent("profiles")
         let entries = (try? FileManager.default.contentsOfDirectory(at: directory,

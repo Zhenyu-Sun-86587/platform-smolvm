@@ -139,7 +139,7 @@ func fileV2BuildTar(ctx context.Context, local string, entryLimit int, byteLimit
 	if local == filepath.Dir(local) {
 		return nil, errors.New("choose a directory with a basename to archive")
 	}
-	f, err := os.CreateTemp("", "sandboxctl-files-*.tar")
+	f, err := os.CreateTemp("", "pock-files-*.tar")
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func (c *client) fileV2Read(cmd *cobra.Command, endpoint, output string, replace
 			return err
 		})
 	}
-	f, err := os.CreateTemp(filepath.Dir(output), ".sandboxctl-file-*")
+	f, err := os.CreateTemp(filepath.Dir(output), ".pock-file-*")
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (c *client) fileV2DownloadArchive(cmd *cobra.Command, endpoint, output, bas
 	if info, err := os.Stat(output); err == nil && info.IsDir() {
 		output = filepath.Join(output, basename)
 	}
-	stage, err := os.MkdirTemp(filepath.Dir(output), ".sandboxctl-tree-*")
+	stage, err := os.MkdirTemp(filepath.Dir(output), ".pock-tree-*")
 	if err != nil {
 		return err
 	}

@@ -19,7 +19,7 @@ func organizeHelp(root *cobra.Command) {
 		&cobra.Group{ID: "advanced", Title: "Advanced installation:"})
 	for _, cmd := range root.Commands() {
 		switch cmd.Name() {
-		case "machine", "new", "connect", "list", "fork", "start", "stop", "reboot", "snapshots", "disks", "agent", "env", "cp", "desktop":
+		case "machine", "new", "connect", "list", "fork", "start", "stop", "reboot", "snapshots", "disks", "agent", "env", "cp", "handoff", "handback", "desktop":
 			cmd.GroupID = "machines"
 		case "auth", "menubar", "local", "config", "completions", "update", "version":
 			cmd.GroupID = "client"
@@ -70,7 +70,7 @@ func (c *client) clientUpgradeCommand() *cobra.Command {
 			args = append(args, "--cli-only")
 		}
 		installer := exec.CommandContext(cmd.Context(), "sh", args...)
-		installer.Env = append(os.Environ(), "SANDBOXCTL_CONFIG_DIR="+config, "DEEPFORK_REPO=Zhenyu-Sun-86587/platform-smolvm")
+		installer.Env = append(os.Environ(), "POCK_CONFIG_DIR="+config, "DEEPFORK_REPO=Zhenyu-Sun-86587/platform-smolvm")
 		installer.Stdin = strings.NewReader(platform.ClientInstaller)
 		installer.Stdout, installer.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
 		if err := installer.Run(); err != nil {

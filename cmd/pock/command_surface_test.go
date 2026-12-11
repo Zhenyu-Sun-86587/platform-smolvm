@@ -27,7 +27,7 @@ func TestRootHelpListsOnlyPublicCommands(t *testing.T) {
 		commands = append(commands, match[1])
 	}
 	slices.Sort(commands)
-	want := strings.Fields("agent auth client completions config connect cp desktop disks env fork list local machine menubar new reboot snapshots start stop update version")
+	want := strings.Fields("agent auth client completions config connect cp desktop disks env fork handback handoff list local machine menubar new reboot snapshots start stop update version")
 	if !slices.Equal(commands, want) {
 		t.Fatalf("commands %v\n%s", commands, out)
 	}
@@ -40,7 +40,7 @@ func TestRootHelpListsOnlyPublicCommands(t *testing.T) {
 
 func TestPublicAndCompatibilityCommands(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SANDBOXCTL_CONFIG_DIR", dir)
+	t.Setenv("POCK_CONFIG_DIR", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +56,7 @@ func TestPublicAndCompatibilityCommands(t *testing.T) {
 		{"list", "/v1/machines"}, {"ls", "/v1/machines"}, {"machines list", "/v1/machines"}, {"m ls", "/v1/machines"},
 		{"disks list", "/v1/volumes"}, {"volumes list", "/v1/volumes"}, {"templates list", "/v1/templates"},
 		{"runtime-profiles", "/v1/runtime-profiles"},
-		{"client skill", "sandboxctl"}, {"daemon status", `"running":false`}, {"config daemon status", `"running":false`},
+		{"client skill", "name: pock"}, {"daemon status", `"running":false`}, {"config daemon status", `"running":false`},
 		{"upgrade --print", "install-client.sh"}, {"update --print", "--tag latest"}, {"version", "pock version "},
 		{"completions bash", "complete"}, {"completion zsh", "compdef"}, {"snap list --help", "snapshots list"},
 	} {
@@ -133,7 +133,7 @@ func TestHiddenSSHAliasInstallationAndRemoval(t *testing.T) {
 	if _, _, err := m02Command(t, c, "install-ssh-aliases", "--ssh-config", target); err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(target); err != nil || !strings.HasSuffix(string(raw), existing) || !strings.Contains(string(raw), "# sandboxctl managed aliases") {
+	if raw, err := os.ReadFile(target); err != nil || !strings.HasSuffix(string(raw), existing) || !strings.Contains(string(raw), "# pock managed aliases") {
 		t.Fatalf("after installation: %s, %v", raw, err)
 	}
 	dir, err := c.localDirectory()

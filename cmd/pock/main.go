@@ -173,7 +173,7 @@ func rootCommand() (*cobra.Command, *client) {
 	}
 	root.PersistentFlags().StringVar(&api.profileName, "profile", profile, "Saved Platform profile (SANDBOX_PROFILE)")
 	root.PersistentFlags().StringVar(&api.organization, "organization", os.Getenv("SANDBOX_ORGANIZATION"), "Organization for this command (SANDBOX_ORGANIZATION)")
-	root.PersistentFlags().StringVar(&api.configDir, "config-dir", os.Getenv("SANDBOXCTL_CONFIG_DIR"), "Local profile directory")
+	root.PersistentFlags().StringVar(&api.configDir, "config-dir", os.Getenv("POCK_CONFIG_DIR"), "Local profile directory (default ~/.pock)")
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		api.explicitOrigin = api.explicitOrigin || cmd.Flags().Changed("url")
 		api.explicitProfile = api.explicitProfile || cmd.Flags().Changed("profile")
@@ -193,7 +193,7 @@ func rootCommand() (*cobra.Command, *client) {
 	root.PersistentFlags().Int64Var(&api.generation, "generation", 0, "Original machine generation for a replay")
 	root.AddCommand(api.organizations())
 	root.AddCommand(api.workers(), api.machines(), api.tasks(), api.operations(), api.snapshots(), api.volumes(), api.services(),
-		api.files(), api.fileV2CopyCommand(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
+		api.files(), api.fileV2CopyCommand(), api.handoffCommand(), api.handbackCommand(), api.leases(), api.desktops(), api.credentials(), api.templates(), api.settings(), api.lifecyclePolicy(), api.events(),
 		api.exec(), api.execs(), api.ssh(), api.sshConfig(), api.portForward(), api.login(false), api.login(true), api.deviceLogout())
 	profiles := api.list("runtime-profiles", "runtime-profiles", false)
 	profiles.Short = "List registered runtime profiles and bundle references"

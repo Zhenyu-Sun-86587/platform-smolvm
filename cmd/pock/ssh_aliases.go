@@ -99,7 +99,7 @@ func removeSSHInclude(ctx context.Context, target, generated string) error {
 		}
 		return err
 	}
-	lock, err := sshFileLock(ctx, target+".sandboxctl.lock")
+	lock, err := sshFileLock(ctx, target+".pock.lock")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -490,7 +490,7 @@ func installSSHInclude(ctx context.Context, target, include string) error {
 	if err := protectedLocalPath(parent, os.ModeDir, 0022); err != nil {
 		return err
 	}
-	lock, err := sshFileLock(ctx, target+".sandboxctl.lock")
+	lock, err := sshFileLock(ctx, target+".pock.lock")
 	if err != nil {
 		return err
 	}
@@ -525,7 +525,7 @@ func installConfigLines(path, lines string, prepend bool) error {
 }
 
 func sshInclude(path string) string {
-	return "# sandboxctl managed aliases\nInclude " + sshConfigArg(path) + "\n"
+	return "# pock managed aliases\nInclude " + sshConfigArg(path) + "\n"
 }
 
 func ownsSSHConfig(info os.FileInfo) bool {

@@ -200,6 +200,20 @@ class FileSystemResource:
         return self._client._request("DELETE", _transfer(machine_id, transfer_id),
                                      headers={"If-Control-Epoch": intent.epoch}).json()
 
+    def list_handoffs(self, machine_id: str, *, limit: int = 20) -> dict:
+        return self._client.get(f"machines/{quote(machine_id, safe='')}/handoffs?limit={limit}")
+
+    def plan_handoff(self, machine_id: str, *, remote_path: str = "", local_name: str = "",
+                     include_git: bool = True, all: bool = False, excludes: list[str] | None = None) -> dict:
+        body = {
+            "remote_path": remote_path,
+            "local_name": local_name,
+            "include_git": include_git,
+            "all": all,
+            "excludes": list(excludes or []),
+        }
+        return self._client._request("POST", f"machines/{quote(machine_id, safe='')}/handoff/plan", json=body).json()
+
 
 class AsyncFileSystemResource:
     def __init__(self, client):
@@ -269,4 +283,19 @@ class AsyncFileSystemResource:
         intent = await self._client.intent()
         response = await self._client._request("DELETE", _transfer(machine_id, transfer_id),
                                                headers={"If-Control-Epoch": intent.epoch})
+        return response.json()
+
+    async def list_handoffs(self, machine_id: str, *, limit: int = 20) -> dict:
+        return await self._client.get(f"machines/{quote(machine_id, safe='')}/handoffs?limit={limit}")
+
+    async def plan_handoff(self, machine_id: str, *, remote_path: str = "", local_name: str = "",
+                           include_git: bool = True, all: bool = False, excludes: list[str] | None = None) -> dict:
+        body = {
+            "remote_path": remote_path,
+            "local_name": local_name,
+            "include_git": include_git,
+            "all": all,
+            "excludes": list(excludes or []),
+        }
+        response = await self._client._request("POST", f"machines/{quote(machine_id, safe='')}/handoff/plan", json=body)
         return response.json()

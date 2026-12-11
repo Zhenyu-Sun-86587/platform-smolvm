@@ -34,7 +34,7 @@ if [ -z "$name" ] || [ -L "$name" ] || { [ -e "$name" ] && [ ! -f "$name" ]; }; 
     printf '%s\n' 'The destination must be a regular file.' >&2
     exit 1
 fi
-temp=$(mktemp -- .sandboxctl-env.XXXXXXXX)
+temp=$(mktemp -- .pock-env.XXXXXXXX)
 trap 'rm -f -- "$temp"' EXIT
 trap 'exit 1' HUP INT TERM
 cat > "$temp"
@@ -78,7 +78,7 @@ func (c *client) envPush() *cobra.Command {
 		if target == "" {
 			target = filename
 		}
-		argv := []string{"/bin/sh", "-c", envPushScript, "sandboxctl-env", target, filename, fmt.Sprintf("%x", hasher.Sum(nil))}
+		argv := []string{"/bin/sh", "-c", envPushScript, "pock-env", target, filename, fmt.Sprintf("%x", hasher.Sum(nil))}
 		if user != "root" {
 			argv = append([]string{"/usr/sbin/runuser", "-u", user, "--"}, argv...)
 		}

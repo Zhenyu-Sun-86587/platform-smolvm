@@ -126,6 +126,21 @@ export declare class FileSystemResource {
     rename(id: string, path: FilePath, destination: FilePath, options?: FileMutationOptions): Promise<FileTransfer>;
     transfer(id: string, transferId: string, signal?: AbortSignal): Promise<FileTransfer>;
     cancel(id: string, transferId: string, signal?: AbortSignal): Promise<FileTransfer>;
+    listHandoffs(id: string, options?: {
+        limit?: number;
+        signal?: AbortSignal;
+    }): Promise<{
+        machine_id: string;
+        items: Record<string, unknown>[];
+    }>;
+    planHandoff(id: string, options?: {
+        remotePath?: string;
+        localName?: string;
+        includeGit?: boolean;
+        all?: boolean;
+        excludes?: string[];
+        signal?: AbortSignal;
+    }): Promise<Record<string, unknown>>;
     private transferPath;
     private operate;
     private sendBytes;

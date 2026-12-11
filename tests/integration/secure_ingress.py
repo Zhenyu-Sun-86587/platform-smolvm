@@ -70,7 +70,7 @@ def main():
         if not pub:raise AssertionError("missing verified SSH host public key")
         known=stage/"known_hosts";known.write_text("sandbox-"+mid+" "+pub+"\n")
         proxy=stage/"sandboxctl"
-        subprocess.run(["go","build","-o",str(proxy),"./cmd/sandboxctl"],check=True)
+        subprocess.run(["go","build","-o",str(proxy),"./cmd/pock"],check=True)
         env=os.environ|{"SANDBOX_TOKEN":cred["token"],"SANDBOX_CA_FILE":str(ca),"SANDBOX_URL":origin}
         local_port=forwarded_service_port(stack, proxy, ssh, env)
         ssh_cmd=["ssh","-F","/dev/null","-i",str(key),"-o","IdentitiesOnly=yes","-o","StrictHostKeyChecking=yes","-o",f"UserKnownHostsFile={known}","-o","BatchMode=yes","-o",f"HostKeyAlias=sandbox-{mid}","-p",local_port,"root@127.0.0.1"]

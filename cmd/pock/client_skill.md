@@ -1,5 +1,5 @@
 ---
-name: sandboxctl
+name: pock
 description: Manage Pocket workspaces and use the installed pock command tree.
 ---
 

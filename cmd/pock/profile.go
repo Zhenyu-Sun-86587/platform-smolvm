@@ -53,11 +53,11 @@ func (c *client) localDirectory() (string, error) {
 		}
 		return filepath.Clean(c.configDir), nil
 	}
-	dir, err := os.UserConfigDir()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "sandboxctl"), nil
+	return filepath.Join(home, ".pock"), nil
 }
 
 func (c *client) profileDirectory() (string, error) {
@@ -470,7 +470,7 @@ func writePrivate(path string, data []byte) error {
 
 func writePrivateChecked(path string, data []byte, beforeRename func() error) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".sandboxctl-*")
+	f, err := os.CreateTemp(dir, ".pock-*")
 	if err != nil {
 		return err
 	}
