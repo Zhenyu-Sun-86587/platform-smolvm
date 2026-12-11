@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from typing import AsyncIterable, AsyncIterator, Iterable, Iterator, Literal, TypedDict
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from ._wire import item, mutation_headers
 
